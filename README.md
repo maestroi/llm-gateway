@@ -85,5 +85,5 @@ reservations, agent allowlist. Disruptive tests use mocks only.
 - Idle-unload flag is parsed but not acted on; auto-load is implemented.
 - Dashboard is a single embedded page (no build step) showing machines/agents with GPU
   telemetry, backends, usage and recent requests — no historical charts yet.
-- Key `policy`/`models` fields are stored but not enforced; key management is create/list only.
+- A key with `models` may use and see only those names; its `policy` field is stored but not used. Key management is create/list only.
 - No config hot-reload.

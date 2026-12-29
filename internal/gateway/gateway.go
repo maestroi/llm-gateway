@@ -84,15 +84,15 @@ func (s *Server) State(id string) BackendState {
 	return BackendState{}
 }
 
-func (s *Server) auth(r *http.Request) (string, bool) {
+func (s *Server) auth(r *http.Request) (config.APIKey, bool) {
 	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if tok == "" { tok = r.Header.Get("X-Api-Key") }
-	if tok == "" { return "", false }
+	if tok == "" { return config.APIKey{}, false }
 	s.mu.Lock(); defer s.mu.Unlock()
 	for _, k := range s.cfg.Keys {
-		if subtle.ConstantTimeCompare([]byte(config.HashKey(tok)), []byte(k.Hash)) == 1 { return k.Name, true }
+		if subtle.ConstantTimeCompare([]byte(config.HashKey(tok)), []byte(k.Hash)) == 1 { return k, true }
 	}
-	return "", false
+	return config.APIKey{}, false
 }
 func (s *Server) adminAuth(r *http.Request) bool {
 	if s.cfg.AdminToken == "" { return false }
@@ -326,7 +326,8 @@ type routingPrefs struct {
 }
 
 func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
-	app, ok := s.auth(r)
+	key, ok := s.auth(r)
+	app := key.Name
 	if !ok { http.Error(w, `{"error":{"message":"invalid api key"}}`, http.StatusUnauthorized); return }
 	if r.Method != http.MethodPost { http.Error(w, "method not allowed", 405); return }
 	body, err := io.ReadAll(io.LimitReader(r.Body, s.cfg.MaxBodyBytes+1))
@@ -347,6 +348,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 	if i := strings.Index(model, ":"); i > 0 && !strings.Contains(model, "/") {
 		prefs.GPU, model = model[:i], model[i+1:]
 	}
+	if !key.Allows(model) { http.Error(w, `{"error":{"message":"this key may not use that model"}}`, http.StatusForbidden); return }
 	var logical string
 	if s.cfg.Logical(model) != nil { logical = model } else {
 		for _, b := range s.cfg.Backends { if b.Model == model { logical = model; break } }
@@ -463,7 +465,8 @@ func (s *Server) record(app, model string, b *config.Backend, status int, stream
 func boolInt(b bool) int { if b { return 1 }; return 0 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.auth(r); !ok { http.Error(w, "unauthorized", 401); return }
+	key, ok := s.auth(r)
+	if !ok { http.Error(w, "unauthorized", 401); return }
 	// Ready: a backend for this name may take requests now. Every configured model stays listed, so without it a client
 	// cannot tell a model that is off or not loaded from one that answers.
 	type entry struct{ ID string `json:"id"`; Object string `json:"object"`; Created int64 `json:"created"`; OwnedBy string `json:"owned_by"`; Ready bool `json:"ready"` }
@@ -477,10 +480,10 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	var data []entry
 	seen := map[string]bool{}
 	for _, lm := range s.cfg.Models {
-		if !seen[lm.Name] { data = append(data, entry{lm.Name, "model", time.Now().Unix(), "llm-gateway", ready(func(b *config.Backend) bool { return slices.Contains(lm.Backends, b.ID) })}); seen[lm.Name] = true }
+		if !seen[lm.Name] && key.Allows(lm.Name) { data = append(data, entry{lm.Name, "model", time.Now().Unix(), "llm-gateway", ready(func(b *config.Backend) bool { return slices.Contains(lm.Backends, b.ID) })}); seen[lm.Name] = true }
 	}
 	for _, b := range s.cfg.Backends {
-		if !seen[b.Model] { data = append(data, entry{b.Model, "model", time.Now().Unix(), b.Machine, ready(func(o *config.Backend) bool { return o.Model == b.Model })}); seen[b.Model] = true }
+		if !seen[b.Model] && key.Allows(b.Model) { data = append(data, entry{b.Model, "model", time.Now().Unix(), b.Machine, ready(func(o *config.Backend) bool { return o.Model == b.Model })}); seen[b.Model] = true }
 	}
 	json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
 }
@@ -654,9 +657,9 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		for _, k := range s.cfg.Keys { out = append(out, map[string]any{"name": k.Name, "policy": k.Policy, "models": k.Models}) }
 		json.NewEncoder(w).Encode(out)
 	case rest == "keys" && r.Method == http.MethodPost:
-		var req struct{ Name, Key string }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
+		var req struct{ Name, Key string; Models []string }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
 		if req.Name == "" || req.Key == "" { http.Error(w, "name+key required", 400); return }
-		s.mu.Lock(); s.cfg.Keys = append(s.cfg.Keys, config.APIKey{Name: req.Name, Key: req.Key, Hash: config.HashKey(req.Key)}); s.mu.Unlock()
+		s.mu.Lock(); s.cfg.Keys = append(s.cfg.Keys, config.APIKey{Name: req.Name, Key: req.Key, Hash: config.HashKey(req.Key), Models: req.Models}); s.mu.Unlock()
 		w.Write([]byte(`{"ok":true}`))
 	default:
 		http.NotFound(w, r)

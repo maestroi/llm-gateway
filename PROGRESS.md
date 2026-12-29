@@ -23,8 +23,7 @@
   metric, and persists GPU samples to `gpu_samples`. No alerting on offline agents.
 - Dashboard: machines/agents with GPU telemetry, backends, usage table (per app/model),
   recent-requests table, keys. No historical charts yet.
-- Per-application default policies: `policy`/`models` fields exist on keys but are not
-  enforced on inference requests.
+- Per-application default policies: the `policy` field on keys is not used (`models` is enforced).
 - API key management: create/list only; no delete/rotate.
 - Agent `/proxy/` returns 501 by design (backend traffic uses `direct_url`).
 - GPU telemetry degrades to "unavailable" when nvidia-smi/NVML fails (as on this host).

@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"llmgateway/internal/config"
 )
 
 // Every configured model stays listed; only one that answers now is ready.
@@ -43,4 +45,25 @@ func TestModelsSayWhetherTheyAreReady(t *testing.T) {
 	be.Close()
 	s.ProbeAll()
 	check("backend off", false)
+}
+
+func TestKeyKeepsToItsModelsAndAgentTokensStayInside(t *testing.T) {
+	be := mockBackend(t)
+	defer be.Close()
+	s := testServer(t, be.URL)
+	s.cfg.Keys = append(s.cfg.Keys, config.APIKey{Name: "village", Hash: config.HashKey("v"), Models: []string{"glimmer"}})
+	s.cfg.Machines[0].AgentToken = "agent-secret"
+	call := func(h http.Handler, key, method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for model, want := range map[string]int{"glimmer": 200, "4090:glimmer": 200, "glimmer15": 403, "4090:glimmer15": 403, "nothing": 403} {
+		if got := call(s.InferenceHandler(), "v", "POST", "/v1/chat/completions", `{"model":"`+model+`","messages":[]}`).Code; got != want { t.Errorf("%s: %d, want %d", model, got, want) }
+	}
+	if l := call(s.InferenceHandler(), "v", "GET", "/v1/models", "").Body.String(); !strings.Contains(l, `"glimmer"`) || strings.Contains(l, "glimmer15") { t.Errorf("the key sees %s", l) }
+	if st := call(s.ManagementHandler(), "admin", "GET", "/admin/status", ""); st.Code != 200 || strings.Contains(st.Body.String(), "agent-secret") { t.Errorf("status %d shows an agent token", st.Code) }
+	if _, err := config.Load("../../config.example.json"); err == nil || !strings.Contains(err.Error(), "example key") { t.Errorf("the public example keys were accepted: %v", err) }
 }

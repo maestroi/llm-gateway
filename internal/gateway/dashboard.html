@@ -26,7 +26,7 @@ async function refresh(){
  document.getElementById('agents').innerHTML=Object.entries(s.agents||{}).map(([id,a])=>{
   const g=a.gpu||{};
   const gpu=g.source&&g.source!=='unavailable'
-   ? `${esc(g.name||'')} · ${g.mem_used_mb??'?'}/${g.mem_total_mb??'?'} MiB · ${g.util??'?'}% · ${g.temp_c??'?'}°C · ${g.watts??'?'} W <span class="muted">(${esc(g.source)})</span>`
+   ? `${esc(g.name||'')} · ${esc(g.mem_used_mb??'?')}/${esc(g.mem_total_mb??'?')} MiB · ${esc(g.util??'?')}% · ${esc(g.temp_c??'?')}°C · ${esc(g.watts??'?')} W <span class="muted">(${esc(g.source)})</span>`
    : '<span class="muted">GPU telemetry unavailable</span>';
   return `<div><b>${esc(id)}</b> ${a.no_agent?'<span class="muted">no agent</span>':a.online?'<span class="ok">● online</span>':'<span class="bad">● offline</span>'} ${a.last_seen?`<span class="muted">last seen ${esc(a.last_seen)}</span>`:''}<br>${gpu}</div>`}).join('')||'<span class="muted">none</span>';
  document.getElementById('backends').innerHTML=

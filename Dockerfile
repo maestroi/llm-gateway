@@ -7,7 +7,6 @@ RUN CGO_ENABLED=0 go build -o /gateway ./cmd/gateway && CGO_ENABLED=0 go build -
 FROM gcr.io/distroless/static-debian12
 USER root
 COPY --from=build /gateway /agent /llm /
-COPY config.example.json /etc/llm-gateway/config.json
 EXPOSE 8100 8101 8102
 ENTRYPOINT ["/gateway"]
 CMD ["-config", "/etc/llm-gateway/config.json"]

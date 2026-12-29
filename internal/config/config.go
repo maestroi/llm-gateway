@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -46,6 +47,17 @@ type APIKey struct {
 	Hash   string `json:"-"`   // sha256 hex
 	Policy string `json:"policy,omitempty"`
 	Models []string `json:"models,omitempty"` // empty = all
+}
+
+// Allows: the key may ask for a model by this name. The names are those of /v1/models: a backend's own model name is
+// another name than the logical one, so a key that may use both lists both.
+func (k APIKey) Allows(model string) bool { return len(k.Models) == 0 || slices.Contains(k.Models, model) }
+
+// MarshalJSON leaves the agent token out: the admin API shows machines, never what opens their agents.
+func (m Machine) MarshalJSON() ([]byte, error) {
+	type plain Machine
+	m.AgentToken = ""
+	return json.Marshal(plain(m))
 }
 
 type Config struct {
@@ -94,7 +106,7 @@ func Load(path string) (*Config, error) {
 	var c Config
 	if err := json.Unmarshal(data, &c); err != nil { return nil, err }
 	if c.InferenceAddr == "" { c.InferenceAddr = ":8100" }
-	if c.ManagementAddr == "" { c.ManagementAddr = ":8101" }
+	if c.ManagementAddr == "" { c.ManagementAddr = "127.0.0.1:8101" }
 	if c.DBPath == "" { c.DBPath = "gateway.db" }
 	if c.MaxBodyBytes == 0 { c.MaxBodyBytes = 32 << 20 }
 	if c.QueueTimeoutS == 0 { c.QueueTimeoutS = 120 }
@@ -102,6 +114,13 @@ func Load(path string) (*Config, error) {
 	if c.PricePerKWh == 0 { c.PricePerKWh = 0.30 }
 	if c.GamingMachine == "" { c.GamingMachine = "4090" }
 	if c.DrainTimeoutS == 0 { c.DrainTimeoutS = 60 }
+	// the values of config.example.json are public
+	secrets := []string{c.AdminToken}
+	for _, m := range c.Machines { secrets = append(secrets, m.AgentToken) }
+	for _, k := range c.Keys { secrets = append(secrets, k.Key) }
+	for _, v := range secrets {
+		if strings.HasPrefix(v, "CHANGE-ME") { return nil, fmt.Errorf("%s still holds an example key (CHANGE-ME...): set your own", path) }
+	}
 	for i := range c.Keys {
 		if c.Keys[i].Key != "" { c.Keys[i].Hash = HashKey(c.Keys[i].Key) }
 	}
