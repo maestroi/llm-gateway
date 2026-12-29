@@ -29,14 +29,28 @@ th{color:var(--muted);font-weight:600}td.num,th.num{text-align:right}
 #err{display:none;background:#3b1d1d;border:1px solid var(--bad);color:#ffb3b3;border-radius:8px;padding:10px 14px;margin-bottom:14px}
 pre{white-space:pre-wrap;word-break:break-word;font-size:12px}
 input{background:#0d1117;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:13px}
+#login{max-width:380px;margin:12vh auto 0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:24px}
+#login h1{font-size:20px;margin-bottom:6px}#login label{display:block;margin:14px 0 6px;font-size:13px;color:var(--muted)}
+#login input{width:100%;padding:10px}#login button{width:100%;padding:10px;margin-top:16px}
+#loginErr{display:none;color:var(--bad);font-size:13px;margin-top:10px}
 @media(max-width:600px){body{padding:12px}.grid{grid-template-columns:1fr}}
 </style></head><body>
+<div id="login" hidden>
+ <h1>⚡ LLM Gateway</h1><p class="sub">Sign in with the admin token to view the dashboard.</p>
+ <form onsubmit="return login(event)">
+  <label for="loginToken">Admin token</label>
+  <input id="loginToken" type="password" autocomplete="current-password" required autofocus>
+  <button type="submit">Sign in</button>
+ </form>
+ <p id="loginErr" role="alert"></p>
+</div>
+<main id="app" hidden>
 <header>
  <div><h1>⚡ LLM Gateway</h1><p class="sub">Inference <code>:8100</code> · Management <code>:8101</code> · Agents <code>:8102</code> &nbsp;·&nbsp; <span id="updated" class="muted">not loaded yet</span></p></div>
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
   <span id="live" class="pill warn"><span class="dot warn"></span>connecting…</span>
   <button class="ghost" onclick="refresh()">↻ Refresh</button>
-  <button class="ghost" onclick="changeToken()">🔑 Token</button>
+  <button class="ghost" onclick="logout()">🔓 Sign out</button>
  </div>
 </header>
 <div id="err" role="alert"></div>
@@ -49,7 +63,7 @@ input{background:#0d1117;color:var(--text);border:1px solid var(--line);border-r
  <section class="card"><h2>Usage</h2><div id="stats"></div></section>
  <section class="card"><h2>API keys</h2><div id="keys"></div></section>
  <section class="card wide"><h2>Recent requests</h2><div class="wrap"><div id="recent"></div></div></section>
-</div>
+</div></main>
 <script>
 let tok=sessionStorage.getItem('adminToken')||'';
 const H=()=>({'Authorization':'Bearer '+tok});
@@ -57,21 +71,29 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=v=>Number(v??0).toLocaleString();
 const pct=(a,b)=>b?Math.min(100,Math.round(a/b*100)):0;
-function changeToken(){const t=prompt('Admin token',tok);if(t!==null){tok=t.trim();sessionStorage.setItem('adminToken',tok);refresh();}}
+// Human-readable units: 842ms, 1.2s, 1m 5s · 1,234 / 1.2k / 1.2M · 12.4 GiB
+const fmtMs=ms=>{ms=Number(ms??0);if(ms<1000)return Math.round(ms)+' ms';if(ms<60000)return (ms/1000).toFixed(ms<10000?1:0)+' s';const m=Math.floor(ms/60000),s=Math.round(ms%60000/1000);return s?`${m}m ${s}s`:`${m}m`};
+const fmtTok=n=>{n=Number(n??0);if(n<1000)return num(n);if(n<1e6)return (n/1e3).toFixed(n<1e4?1:0).replace(/\.0$/,'')+'k';return (n/1e6).toFixed(1)+'M'};
+const fmtMem=mb=>{mb=Number(mb??0);return mb>=1024?(mb/1024).toFixed(1)+' GiB':num(mb)+' MiB'};
+function showLogin(msg){$('app').hidden=true;$('login').hidden=false;if(msg){$('loginErr').style.display='block';$('loginErr').textContent=msg;}$('loginToken').focus();}
+function logout(){tok='';sessionStorage.removeItem('adminToken');$('loginToken').value='';showLogin();}
+async function login(e){e.preventDefault();const t=$('loginToken').value.trim();if(!t)return false;
+ tok=t;try{await j('/admin/status');sessionStorage.setItem('adminToken',tok);$('login').hidden=true;$('app').hidden=false;refresh();}
+ catch(err){tok='';showLogin('Invalid token or gateway unreachable.');}return false;}
 async function j(p,o={}){const r=await fetch(p,{...o,headers:{...H(),'Content-Type':'application/json'}});
  if(!r.ok)throw new Error(`${r.status} ${r.statusText} — ${await r.text().catch(()=> '')}`);return r.text();}
 function showErr(e){$('err').style.display='block';$('err').textContent='⚠ '+e.message;
  $('live').className='pill bad';$('live').innerHTML='<span class="dot off"></span>error';}
 function clearErr(){$('err').style.display='none';$('live').className='pill ok';$('live').innerHTML='<span class="dot"></span>live';}
 async function refresh(){
- if(!tok){changeToken();return;}
+ if(!tok){showLogin();return;}
  try{
   const s=JSON.parse(await j('/admin/status'));
   $('agents').innerHTML=Object.entries(s.agents||{}).map(([id,a])=>{
    const g=a.gpu||{};const has=g.source&&g.source!=='unavailable';
    const gpu=has?`<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span>${esc(g.name||'GPU')}</span>
      <span class="meter"><i style="width:${pct(g.mem_used_mb,g.mem_total_mb)}%"></i></span>
-     <span class="muted">${num(g.mem_used_mb)}/${num(g.mem_total_mb)} MiB · ${esc(g.util??'?')}% · ${esc(g.temp_c??'?')}°C · ${esc(g.watts??'?')} W <span>(${esc(g.source)})</span></span></div>`
+     <span class="muted">${fmtMem(g.mem_used_mb)}/${fmtMem(g.mem_total_mb)} · ${esc(g.util??'?')}% · ${esc(g.temp_c??'?')}°C · ${esc(g.watts??'?')} W <span>(${esc(g.source)})</span></span></div>`
     :'<span class="muted">GPU telemetry unavailable</span>';
    return `<div class="row"><div><b>${esc(id)}</b> ${a.no_agent?'<span class="pill">no agent</span>':a.online?'<span class="pill ok">● online</span>':'<span class="pill bad">● offline</span>'} ${a.last_seen?`<span class="muted">last seen ${esc(a.last_seen)}</span>`:''}<br>${gpu}</div></div>`}).join('')||'<span class="muted">none</span>';
   $('backends').innerHTML=Object.entries(s.backends||{}).map(([id,v])=>`<div class="row">
@@ -84,15 +106,16 @@ async function refresh(){
   $('mode').innerHTML=`Mode: <span class="pill ${s.gaming?'warn':'ok'}">${s.gaming?'🎮 gaming':'💼 work'}</span> ${Object.keys(s.reservations||{}).length?`<span class="muted">· reservations: ${esc(JSON.stringify(s.reservations))}</span>`:''}`;
   $('gamingBtn').disabled=!!s.gaming;$('workBtn').disabled=!s.gaming;
   const st=JSON.parse(await j('/admin/stats'));
-  $('kpis').innerHTML=[['Requests',num(st.total)],['Errors',num(st.errors)],['Prompt tokens',num(st.prompt_tokens)],['Completion tokens',num(st.completion_tokens)],['Avg duration',Math.round(st.avg_duration_ms)+' ms'],['Avg TTFT',Math.round(st.avg_ttfb_ms)+' ms']].map(([l,v])=>`<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join('');
+  $('kpis').innerHTML=[['Requests',num(st.total)],['Errors',num(st.errors)],['Prompt tokens',fmtTok(st.prompt_tokens)],['Completion tokens',fmtTok(st.completion_tokens)],['Avg duration',fmtMs(st.avg_duration_ms)],['Avg TTFT',fmtMs(st.avg_ttfb_ms)]].map(([l,v])=>`<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join('');
   $('stats').innerHTML=st.by_app_model?.length?`<div class="wrap"><table><tr><th>App</th><th>Model</th><th class="num">Req</th><th class="num">In</th><th class="num">Out</th><th class="num">Cost €</th></tr>${st.by_app_model.map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td class="num">${r.Requests}</td><td class="num">${num(r.Prompt)}</td><td class="num">${num(r.Completion)}</td><td class="num">${Number(r.Cost).toFixed(4)}</td></tr>`).join('')}</table></div>`:'<span class="muted">No requests yet.</span>';
   const rec=JSON.parse(await j('/admin/recent'));
-  $('recent').innerHTML=rec?.length?`<table><tr><th>App</th><th>Model</th><th>Backend</th><th>Status</th><th class="num">Tokens</th><th class="num">Dur ms</th><th>Decision</th></tr>${rec.slice(0,20).map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td>${esc(r.Backend)}</td><td><span class="pill ${r.Status<400?'ok':'bad'}">${r.Status}</span></td><td class="num">${r.PromptTokens}/${r.CompletionTokens}</td><td class="num">${r.DurationMs}</td><td>${esc(r.Decision)}</td></tr>`).join('')}</table>`:'<span class="muted">No requests yet.</span>';
+  $('recent').innerHTML=rec?.length?`<table><tr><th>App</th><th>Model</th><th>Backend</th><th>Status</th><th class="num">Tokens in/out</th><th class="num">Duration</th><th>Decision</th></tr>${rec.slice(0,20).map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td>${esc(r.Backend)}</td><td><span class="pill ${r.Status<400?'ok':'bad'}">${r.Status}</span></td><td class="num" title="${num(r.PromptTokens)} / ${num(r.CompletionTokens)}">${fmtTok(r.PromptTokens)} / ${fmtTok(r.CompletionTokens)}</td><td class="num" title="${num(r.DurationMs)} ms">${fmtMs(r.DurationMs)}</td><td>${esc(r.Decision)}</td></tr>`).join('')}</table>`:'<span class="muted">No requests yet.</span>';
   const keys=JSON.parse(await j('/admin/keys'));
   $('keys').innerHTML=keys?.length?`<table><tr><th>Name</th><th>Policy</th><th>Models</th></tr>${keys.map(k=>`<tr><td>${esc(k.name)}</td><td>${esc(k.policy||'—')}</td><td>${(k.models||[]).map(esc).join(', ')||'<span class="muted">all</span>'}</td></tr>`).join('')}</table>`:'<span class="muted">No keys configured.</span>';
   $('updated').textContent='updated '+new Date().toLocaleTimeString();clearErr();
- }catch(e){showErr(e);}
+ }catch(e){if(e.message.startsWith('401')){logout();}else showErr(e);}
 }
-async function act(a,id){try{await j('/admin/'+a,{method:'POST',body:JSON.stringify({backend:id,machine:id})});}catch(e){showErr(e);}refresh();}
-refresh();setInterval(refresh,5000);
+async function act(a,id){try{await j('/admin/'+a,{method:'POST',body:JSON.stringify({backend:id,machine:id})});}catch(e){if(e.message.startsWith('401'))logout();else showErr(e);}refresh();}
+if(tok){$('login').hidden=true;$('app').hidden=false;refresh();setInterval(refresh,5000);}else showLogin();
+
 </script></body></html>

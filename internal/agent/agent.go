@@ -131,8 +131,29 @@ func (a *Agent) gpu() map[string]any {
 		if len(f) == 6 {
 			out["name"] = strings.TrimSpace(f[0]); out["mem_used_mb"], _ = atoi(f[1]); out["mem_total_mb"], _ = atoi(f[2])
 			out["util"], _ = atoi(f[3]); out["temp_c"], _ = atoi(f[4]); out["watts"], _ = atof(f[5]); out["source"] = "nvidia-smi"
+			return out
 		}
 	}
+	if o, err := exec.Command("rocm-smi", "--showmeminfo", "vram", "--showuse", "--showtemp", "--showpower").Output(); err == nil {
+		if g := parseRocmSmi(string(o)); g != nil { return g }
+	}
+	return out
+}
+
+// parseRocmSmi extracts GPU[0] fields from rocm-smi output; nil if VRAM total missing.
+func parseRocmSmi(s string) map[string]any {
+	num := func(marker string) (float64, bool) {
+		i := strings.Index(s, marker); if i < 0 { return 0, false }
+		rest := strings.TrimLeft(s[i+len(marker):], " \t"); j := 0
+		for j < len(rest) && (rest[j] >= '0' && rest[j] <= '9' || rest[j] == '.') { j++ }
+		v, err := atof(rest[:j]); return v, err == nil
+	}
+	total, ok := num("VRAM Total Memory (B):"); if !ok { return nil }
+	out := map[string]any{"name": "AMD GPU", "mem_total_mb": int(total / 1048576), "source": "rocm-smi"}
+	if v, ok := num("VRAM Total Used Memory (B):"); ok { out["mem_used_mb"] = int(v / 1048576) }
+	if v, ok := num("GPU use (%):"); ok { out["util"] = int(v) }
+	if v, ok := num("Temperature (Sensor edge) (C):"); ok { out["temp_c"] = int(v) }
+	if v, ok := num("Average Graphics Package Power (W):"); ok { out["watts"] = v }
 	return out
 }
 func atoi(s string) (int, error) { var v int; _, e := fmt.Sscanf(strings.TrimSpace(s), "%d", &v); return v, e }

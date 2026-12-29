@@ -24,6 +24,14 @@ func TestAllowlist(t *testing.T) {
 	if c := do("xtx", "rm -rf /"); c != 403 { t.Fatalf("xtx injection should be 403, got %d", c) }
 }
 
+func TestParseRocmSmi(t *testing.T) {
+	g := parseRocmSmi("GPU[0]\t\t: Temperature (Sensor edge) (C): 50.0\nGPU[0]\t\t: Average Graphics Package Power (W): 63.0\nGPU[0]\t\t: GPU use (%): 0\nGPU[0]\t\t: VRAM Total Memory (B): 25753026560\nGPU[0]\t\t: VRAM Total Used Memory (B): 19775008768\n")
+	if g == nil || g["mem_total_mb"] != 24560 || g["mem_used_mb"] != 18858 || g["temp_c"] != 50 || g["watts"] != 63.0 || g["source"] != "rocm-smi" {
+		t.Fatalf("bad parse: %v", g)
+	}
+	if parseRocmSmi("no gpu here") != nil { t.Fatal("expected nil without VRAM total") }
+}
+
 func TestXTXStopRecordsAndClears(t *testing.T) {
 	a := New(Config{Token: "tok", XTX: []string{"glimmer"}, Mock: true})
 	srv := httptest.NewServer(a.Handler()); defer srv.Close()
