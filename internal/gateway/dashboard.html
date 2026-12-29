@@ -1,47 +1,98 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LLM Gateway</title><style>
-body{background:#0d1117;color:#e6edf3;font-family:system-ui,sans-serif;margin:0;padding:16px}
-h1{font-size:20px} .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
-.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px}
-button{background:#238636;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer;margin:2px}
-button.stop{background:#da3633} pre{white-space:pre-wrap;word-break:break-word}
-table{border-collapse:collapse;width:100%;font-size:13px} td,th{border-bottom:1px solid #30363d;padding:4px 6px;text-align:left}
-.ok{color:#3fb950}.bad{color:#f85149}.muted{color:#8b949e}
-</style></head><body><h1>LLM Gateway</h1>
-<p class="muted">Admin token required for actions. Inference :8100 · Management :8101 · Agents :8102</p>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--text:#e6edf3;--muted:#8b949e;--ok:#3fb950;--bad:#f85149;--warn:#d29922;--accent:#2f81f7;--green:#238636}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;margin:0;padding:20px;max-width:1400px;margin-inline:auto}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
+h1{font-size:22px;margin:0}h2{font-size:15px;margin:0 0 10px}
+.sub{color:var(--muted);font-size:13px;margin:4px 0 0}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--ok);margin-right:6px}
+.dot.off{background:var(--bad)}.dot.warn{background:var(--warn)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0}
+.card.wide{grid-column:1/-1}
+button{background:var(--green);color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer;margin:2px;font-size:13px}
+button:hover{filter:brightness(1.15)}button:disabled{opacity:.45;cursor:default;filter:none}
+button.stop{background:#da3633}button.ghost{background:#21262d;border:1px solid var(--line);color:var(--text)}
+button.danger-ghost{background:transparent;border:1px solid var(--bad);color:var(--bad)}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;white-space:nowrap}
+th{color:var(--muted);font-weight:600}td.num,th.num{text-align:right}
+.wrap{overflow-x:auto}.ok{color:var(--ok)}.bad{color:var(--bad)}.muted{color:var(--muted)}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line)}
+.pill.ok{color:var(--ok);border-color:var(--ok)}.pill.bad{color:var(--bad);border-color:var(--bad)}.pill.warn{color:var(--warn);border-color:var(--warn)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:14px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.kpi b{display:block;font-size:22px}.kpi span{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.meter{height:6px;background:#21262d;border-radius:3px;overflow:hidden;margin:4px 0;min-width:120px;flex:1}
+.meter i{display:block;height:100%;background:var(--accent)}
+#err{display:none;background:#3b1d1d;border:1px solid var(--bad);color:#ffb3b3;border-radius:8px;padding:10px 14px;margin-bottom:14px}
+pre{white-space:pre-wrap;word-break:break-word;font-size:12px}
+input{background:#0d1117;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:13px}
+@media(max-width:600px){body{padding:12px}.grid{grid-template-columns:1fr}}
+</style></head><body>
+<header>
+ <div><h1>⚡ LLM Gateway</h1><p class="sub">Inference <code>:8100</code> · Management <code>:8101</code> · Agents <code>:8102</code> &nbsp;·&nbsp; <span id="updated" class="muted">not loaded yet</span></p></div>
+ <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+  <span id="live" class="pill warn"><span class="dot warn"></span>connecting…</span>
+  <button class="ghost" onclick="refresh()">↻ Refresh</button>
+  <button class="ghost" onclick="changeToken()">🔑 Token</button>
+ </div>
+</header>
+<div id="err" role="alert"></div>
+<div class="kpis" id="kpis"></div>
 <div class="grid">
-<div class="card"><h2>Machines &amp; agents</h2><div id="agents"></div></div>
-<div class="card"><h2>Backends</h2><div id="backends"></div></div>
-<div class="card"><h2>Usage</h2><div id="stats"></div></div>
-<div class="card"><h2>Recent requests</h2><div id="recent"></div></div>
-<div class="card"><h2>API keys</h2><pre id="keys"></pre></div>
+ <section class="card"><h2>Machines &amp; agents</h2><div id="agents"></div></section>
+ <section class="card"><h2>Backends</h2><div id="backends"></div>
+  <div class="row"><span id="mode"></span><span><button id="gamingBtn" onclick="act('gaming')">🎮 Gaming mode</button><button id="workBtn" onclick="act('work')">💼 Work mode</button></span></div>
+ </section>
+ <section class="card"><h2>Usage</h2><div id="stats"></div></section>
+ <section class="card"><h2>API keys</h2><div id="keys"></div></section>
+ <section class="card wide"><h2>Recent requests</h2><div class="wrap"><div id="recent"></div></div></section>
 </div>
 <script>
-const tok=prompt('Admin token')||'';
-const H={'Authorization':'Bearer '+tok};
-async function j(p,o={}){const r=await fetch(p,{...o,headers:{...H,'Content-Type':'application/json'}});return r.text()}
+let tok=sessionStorage.getItem('adminToken')||'';
+const H=()=>({'Authorization':'Bearer '+tok});
+const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const num=v=>Number(v??0).toLocaleString();
+const pct=(a,b)=>b?Math.min(100,Math.round(a/b*100)):0;
+function changeToken(){const t=prompt('Admin token',tok);if(t!==null){tok=t.trim();sessionStorage.setItem('adminToken',tok);refresh();}}
+async function j(p,o={}){const r=await fetch(p,{...o,headers:{...H(),'Content-Type':'application/json'}});
+ if(!r.ok)throw new Error(`${r.status} ${r.statusText} — ${await r.text().catch(()=> '')}`);return r.text();}
+function showErr(e){$('err').style.display='block';$('err').textContent='⚠ '+e.message;
+ $('live').className='pill bad';$('live').innerHTML='<span class="dot off"></span>error';}
+function clearErr(){$('err').style.display='none';$('live').className='pill ok';$('live').innerHTML='<span class="dot"></span>live';}
 async function refresh(){
- const s=JSON.parse(await j('/admin/status'));
- document.getElementById('agents').innerHTML=Object.entries(s.agents||{}).map(([id,a])=>{
-  const g=a.gpu||{};
-  const gpu=g.source&&g.source!=='unavailable'
-   ? `${esc(g.name||'')} · ${esc(g.mem_used_mb??'?')}/${esc(g.mem_total_mb??'?')} MiB · ${esc(g.util??'?')}% · ${esc(g.temp_c??'?')}°C · ${esc(g.watts??'?')} W <span class="muted">(${esc(g.source)})</span>`
-   : '<span class="muted">GPU telemetry unavailable</span>';
-  return `<div><b>${esc(id)}</b> ${a.no_agent?'<span class="muted">no agent</span>':a.online?'<span class="ok">● online</span>':'<span class="bad">● offline</span>'} ${a.last_seen?`<span class="muted">last seen ${esc(a.last_seen)}</span>`:''}<br>${gpu}</div>`}).join('')||'<span class="muted">none</span>';
- document.getElementById('backends').innerHTML=
-  Object.entries(s.backends).map(([id,v])=>`<div><b>${esc(id)}</b> loaded=${v.Loaded} verified=${v.Verified} active=${v.Active} queued=${v.Queued} starting=${v.Starting} manualStop=${v.ManualStop}
-  <button onclick="act('start','${id}')">Start</button><button class="stop" onclick="act('stop','${id}')">Stop</button>
-  <button onclick="act('restart','${id}')">Restart</button></div>`).join('')+
-  `<p>Gaming: ${s.gaming} Reservations: ${esc(JSON.stringify(s.reservations))}</p>
-   <button onclick="act('gaming')">Gaming mode</button><button onclick="act('work')">Work mode</button>`;
- const st=JSON.parse(await j('/admin/stats'));
- document.getElementById('stats').innerHTML=`<p>Requests <b>${st.total}</b> · errors <b>${st.errors}</b> · prompt ${st.prompt_tokens} · completion ${st.completion_tokens} · avg ${Math.round(st.avg_duration_ms)} ms · avg TTFT ${Math.round(st.avg_ttfb_ms)} ms</p>`+
-  (st.by_app_model&&st.by_app_model.length?`<table><tr><th>App</th><th>Model</th><th>Req</th><th>In</th><th>Out</th><th>Cost €</th></tr>${st.by_app_model.map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td>${r.Requests}</td><td>${r.Prompt}</td><td>${r.Completion}</td><td>${r.Cost.toFixed(4)}</td></tr>`).join('')}</table>`:'<span class="muted">no requests yet</span>');
- const rec=JSON.parse(await j('/admin/recent'));
- document.getElementById('recent').innerHTML=rec&&rec.length?`<table><tr><th>App</th><th>Model</th><th>Backend</th><th>Status</th><th>Tokens</th><th>Dur ms</th><th>Decision</th></tr>${rec.slice(0,20).map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td>${esc(r.Backend)}</td><td>${r.Status}</td><td>${r.PromptTokens}/${r.CompletionTokens}</td><td>${r.DurationMs}</td><td>${esc(r.Decision)}</td></tr>`).join('')}</table>`:'<span class="muted">none</span>';
- document.getElementById('keys').textContent=await j('/admin/keys');
+ if(!tok){changeToken();return;}
+ try{
+  const s=JSON.parse(await j('/admin/status'));
+  $('agents').innerHTML=Object.entries(s.agents||{}).map(([id,a])=>{
+   const g=a.gpu||{};const has=g.source&&g.source!=='unavailable';
+   const gpu=has?`<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span>${esc(g.name||'GPU')}</span>
+     <span class="meter"><i style="width:${pct(g.mem_used_mb,g.mem_total_mb)}%"></i></span>
+     <span class="muted">${num(g.mem_used_mb)}/${num(g.mem_total_mb)} MiB · ${esc(g.util??'?')}% · ${esc(g.temp_c??'?')}°C · ${esc(g.watts??'?')} W <span>(${esc(g.source)})</span></span></div>`
+    :'<span class="muted">GPU telemetry unavailable</span>';
+   return `<div class="row"><div><b>${esc(id)}</b> ${a.no_agent?'<span class="pill">no agent</span>':a.online?'<span class="pill ok">● online</span>':'<span class="pill bad">● offline</span>'} ${a.last_seen?`<span class="muted">last seen ${esc(a.last_seen)}</span>`:''}<br>${gpu}</div></div>`}).join('')||'<span class="muted">none</span>';
+  $('backends').innerHTML=Object.entries(s.backends||{}).map(([id,v])=>`<div class="row">
+    <div><b>${esc(id)}</b><br><span class="pill ${v.Loaded?'ok':'warn'}">${v.Loaded?'loaded':'not loaded'}</span>
+    <span class="pill ${v.Verified?'ok':'warn'}">${v.Verified?'verified':'unverified'}</span>
+    <span class="muted">active ${v.Active} · queued ${v.Queued}${v.Starting?' · starting…':''}${v.ManualStop?' · manually stopped':''}</span></div>
+    <span><button ${v.Loaded||v.Starting?'disabled':''} onclick="act('start','${esc(id)}')">Start</button>
+    <button class="stop" ${!v.Loaded?'disabled':''} onclick="act('stop','${esc(id)}')">Stop</button>
+    <button ${!v.Loaded?'disabled':''} onclick="act('restart','${esc(id)}')">Restart</button></span></div>`).join('')||'<span class="muted">none</span>';
+  $('mode').innerHTML=`Mode: <span class="pill ${s.gaming?'warn':'ok'}">${s.gaming?'🎮 gaming':'💼 work'}</span> ${Object.keys(s.reservations||{}).length?`<span class="muted">· reservations: ${esc(JSON.stringify(s.reservations))}</span>`:''}`;
+  $('gamingBtn').disabled=!!s.gaming;$('workBtn').disabled=!s.gaming;
+  const st=JSON.parse(await j('/admin/stats'));
+  $('kpis').innerHTML=[['Requests',num(st.total)],['Errors',num(st.errors)],['Prompt tokens',num(st.prompt_tokens)],['Completion tokens',num(st.completion_tokens)],['Avg duration',Math.round(st.avg_duration_ms)+' ms'],['Avg TTFT',Math.round(st.avg_ttfb_ms)+' ms']].map(([l,v])=>`<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join('');
+  $('stats').innerHTML=st.by_app_model?.length?`<div class="wrap"><table><tr><th>App</th><th>Model</th><th class="num">Req</th><th class="num">In</th><th class="num">Out</th><th class="num">Cost €</th></tr>${st.by_app_model.map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td class="num">${r.Requests}</td><td class="num">${num(r.Prompt)}</td><td class="num">${num(r.Completion)}</td><td class="num">${Number(r.Cost).toFixed(4)}</td></tr>`).join('')}</table></div>`:'<span class="muted">No requests yet.</span>';
+  const rec=JSON.parse(await j('/admin/recent'));
+  $('recent').innerHTML=rec?.length?`<table><tr><th>App</th><th>Model</th><th>Backend</th><th>Status</th><th class="num">Tokens</th><th class="num">Dur ms</th><th>Decision</th></tr>${rec.slice(0,20).map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td>${esc(r.Backend)}</td><td><span class="pill ${r.Status<400?'ok':'bad'}">${r.Status}</span></td><td class="num">${r.PromptTokens}/${r.CompletionTokens}</td><td class="num">${r.DurationMs}</td><td>${esc(r.Decision)}</td></tr>`).join('')}</table>`:'<span class="muted">No requests yet.</span>';
+  const keys=JSON.parse(await j('/admin/keys'));
+  $('keys').innerHTML=keys?.length?`<table><tr><th>Name</th><th>Policy</th><th>Models</th></tr>${keys.map(k=>`<tr><td>${esc(k.name)}</td><td>${esc(k.policy||'—')}</td><td>${(k.models||[]).map(esc).join(', ')||'<span class="muted">all</span>'}</td></tr>`).join('')}</table>`:'<span class="muted">No keys configured.</span>';
+  $('updated').textContent='updated '+new Date().toLocaleTimeString();clearErr();
+ }catch(e){showErr(e);}
 }
-async function act(a,id){await j('/admin/'+a,{method:'POST',body:JSON.stringify({backend:id,machine:id})});refresh()}
-refresh(); setInterval(refresh,5000);
+async function act(a,id){try{await j('/admin/'+a,{method:'POST',body:JSON.stringify({backend:id,machine:id})});}catch(e){showErr(e);}refresh();}
+refresh();setInterval(refresh,5000);
 </script></body></html>
