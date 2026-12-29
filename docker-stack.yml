@@ -1,20 +1,39 @@
-# The config holds the keys, so it is a swarm secret: docker secret create llm_gateway_config_v1 config.json
+# The config holds the keys, so it is a swarm secret: docker secret create llm_gateway_config_v3 config.json
 # Its db_path must be /var/lib/llm-gateway/gateway.db. Clients on the network `web` use http://llm-gateway:8100/v1.
-# No port is published: add `ports` for clients outside the swarm.
+# Public routes (Traefik, network `web`): https://llm.labstack.cc/v1 (8100), https://llm-admin.labstack.cc (8101).
 version: "3.8"
 services:
   gateway:
     image: ghcr.io/maestroi/llm-gateway:${IMAGE_TAG:-latest}
-    command: ["-config", "/run/secrets/llm_gateway_config_v1"]
+    command: ["-config", "/run/secrets/llm_gateway_config_v3"]
     volumes:
       - gateway-data:/var/lib/llm-gateway
     networks:
       web:
         aliases: [llm-gateway]
     secrets:
-      - llm_gateway_config_v1
+      - llm_gateway_config_v3
     deploy:
       replicas: 1
+      labels:
+        traefik.enable: "true"
+        traefik.docker.network: web
+        traefik.http.services.llm-gateway.loadbalancer.server.port: "8100"
+        traefik.http.routers.llm-gateway.rule: Host(`llm.labstack.cc`)
+        traefik.http.routers.llm-gateway.entrypoints: web
+        traefik.http.routers.llm-gateway.service: llm-gateway
+        traefik.http.routers.llm-gateway-secure.rule: Host(`llm.labstack.cc`)
+        traefik.http.routers.llm-gateway-secure.entrypoints: websecure
+        traefik.http.routers.llm-gateway-secure.tls: "true"
+        traefik.http.routers.llm-gateway-secure.service: llm-gateway
+        traefik.http.services.llm-gateway-admin.loadbalancer.server.port: "8101"
+        traefik.http.routers.llm-gateway-admin.rule: Host(`llm-admin.labstack.cc`)
+        traefik.http.routers.llm-gateway-admin.entrypoints: web
+        traefik.http.routers.llm-gateway-admin.service: llm-gateway-admin
+        traefik.http.routers.llm-gateway-admin-secure.rule: Host(`llm-admin.labstack.cc`)
+        traefik.http.routers.llm-gateway-admin-secure.entrypoints: websecure
+        traefik.http.routers.llm-gateway-admin-secure.tls: "true"
+        traefik.http.routers.llm-gateway-admin-secure.service: llm-gateway-admin
       placement: # the volume is local to one node
         constraints: ["node.hostname == ${NODE:?set the node that keeps the stats}"]
       resources:
@@ -23,7 +42,7 @@ networks:
   web:
     external: true
 secrets:
-  llm_gateway_config_v1:
+  llm_gateway_config_v3:
     external: true
 volumes:
   gateway-data:
