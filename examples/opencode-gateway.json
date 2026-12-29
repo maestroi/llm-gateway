@@ -1,0 +1,14 @@
+{
+  "provider": {
+    "gateway": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "LLM Gateway",
+      "options": { "baseURL": "http://127.0.0.1:8100/v1", "apiKey": "{env:LLM_GATEWAY_KEY}" },
+      "models": {
+        "glimmer": { "name": "Glimmer (gateway, 256K)", "limit": { "context": 262144, "output": 16384 } },
+        "qwen4": { "name": "Qwen4 35B A3B (gateway, 256K)", "limit": { "context": 262144, "output": 32768 } },
+        "caveling": { "name": "Caveling 2 Mini (gateway, 128K)", "limit": { "context": 131072, "output": 32768 } }
+      }
+    }
+  }
+}

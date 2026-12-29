@@ -1,0 +1,29 @@
+# The config holds the keys, so it is a swarm secret: docker secret create llm_gateway_config_v1 config.json
+# Its db_path must be /var/lib/llm-gateway/gateway.db. Clients on the network `web` use http://llm-gateway:8100/v1.
+# No port is published: add `ports` for clients outside the swarm.
+version: "3.8"
+services:
+  gateway:
+    image: ghcr.io/maestroi/llm-gateway:${IMAGE_TAG:-latest}
+    command: ["-config", "/run/secrets/llm_gateway_config_v1"]
+    volumes:
+      - gateway-data:/var/lib/llm-gateway
+    networks:
+      web:
+        aliases: [llm-gateway]
+    secrets:
+      - llm_gateway_config_v1
+    deploy:
+      replicas: 1
+      placement: # the volume is local to one node
+        constraints: ["node.hostname == ${NODE:?set the node that keeps the stats}"]
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+networks:
+  web:
+    external: true
+secrets:
+  llm_gateway_config_v1:
+    external: true
+volumes:
+  gateway-data:

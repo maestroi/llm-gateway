@@ -1,0 +1,3 @@
+{"addr": "0.0.0.0:8102", "token": "CHANGE-ME-agent-token", "machine": "xtx",
+ "xtx_commands": ["players", "9b", "qwen35", "qwen4", "glimmer", "status"], "xtx_bin": "/usr/local/bin/xtx-model",
+ "xtx_stop_units": ["crimson-api.socket", "crimson-api.service", "crimson-xtx.service", "xtx-players.service", "xtx-glimmer.service"]}

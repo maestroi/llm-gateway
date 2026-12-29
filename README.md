@@ -1,0 +1,89 @@
+# LLM Gateway
+
+One permanent OpenAI-compatible endpoint (`:8100`) in front of your existing
+llama.cpp / muse / seppia backends on the RTX 4090 and RX 7900 XTX, with
+routing, lifecycle management, stats, a dashboard, and a CLI. Management on
+`:8101`, GPU agents on `:8102`. Existing backend ports (8002/8003) are untouched.
+
+## Quick start (mock, safe)
+```sh
+go build -o /tmp/opencode/mock ./cmd/mock && /tmp/opencode/mock -addr :18002 -model glimmer15 &
+# config with direct_url http://127.0.0.1:18002, then:
+go run ./cmd/gateway -config config.json
+curl -H 'Authorization: Bearer <key>' http://127.0.0.1:8100/v1/chat/completions \
+  -d '{"model":"glimmer","messages":[{"role":"user","content":"hi"}]}'
+```
+
+## Architecture
+- `cmd/gateway` — inference proxy + management/dashboard/metrics.
+- `cmd/agent` — per-GPU host; allowlisted `systemctl --user` / `xtx-model` actions only, no shell.
+- `cmd/llm` — CLI against the management API (install as `llm-gateway`; do not overwrite existing `llm`).
+- `cmd/mock` — mock OpenAI backend for tests.
+- SQLite (`internal/store`) for requests/stats; no prompts or responses stored.
+- Routing: logical names (`glimmer`, `qwen4`, …) → loaded+identity-verified backends,
+  preferring loaded, low load, GPU preference (`X-GPU` header or `routing` JSON, stripped
+  before forwarding), session affinity (`X-Session-Id`). Never substitutes a different model.
+  Bounded queues, no retry after streaming starts, switches blocked while active.
+- Lifecycle: start/stop/restart via agents, readiness = `/health` + `/v1/models` identity,
+  gaming mode drains the 4090, work mode restores it, reservations/maintenance block routing.
+- Auth: hashed per-app inference keys, separate admin token, per-agent tokens.
+
+## Is a model there?
+`GET /v1/models` always lists every configured model. `"ready": true` on an entry means that a backend for it may take
+requests now: it is online, serves exactly that model, and is not stopped, reserved, in maintenance or gaming mode.
+A client that has to wait for its model reads that field. Backends are probed every 15 seconds.
+
+## Configuration
+See `config.example.json` (matches discovered infra) and `examples/agent-*.json`.
+Ports, pricing (€0.30/kWh default), timeouts, queues are all config-driven.
+
+## Deployment
+Docker: `docker compose up --build` · Swarm: `docker-stack.yml` (config with the keys as a swarm secret)
+· Native: `deploy/systemd/*.service` with binaries in `/usr/local/bin`.
+
+## Migration (conflict-free)
+1. Run gateway alongside existing services on 8100/8101 (no port conflicts).
+2. Point new clients (e.g. OpenCode, `examples/opencode-gateway.json`) at `:8100/v1`.
+3. Keep direct `:8002` access for existing tools; switch only after verifying
+   `/v1/models` identity and streaming through the gateway.
+4. Install agents only when ready to use lifecycle control; inference works
+   with `direct_url` alone.
+
+## Switching the XTX model (e.g. to 9B)
+
+The XTX serves one model at a time on :8002. Switching is agent-driven:
+`llm start 9b --gpu xtx` → gateway drains active requests on the XTX, stops the
+incumbent via the agent's `xtx-stop`, then runs `xtx-model 9b` and verifies
+`/v1/models` reports `qwen3.5-9b` before routing. It refuses while requests
+are still active after the drain timeout.
+
+Prerequisite: an agent must be running on the XTX host (`:8102`) with the same
+`agent_token` as the gateway's `xtx` machine entry:
+
+```sh
+# On the XTX host (<xtx-host>), as root:
+go build -o /usr/local/bin/llm-agent ./cmd/agent   # or copy the binary
+# /etc/llm-gateway/agent.json — see examples/agent-xtx.json, with the real token
+systemctl enable --now llm-agent   # deploy/systemd/llm-agent.service
+```
+
+Then, from the gateway host:
+
+```sh
+go build -o ~/.local/bin/llm-gateway ./cmd/llm
+LLM_GATEWAY_MGMT=http://127.0.0.1:8101 LLM_GATEWAY_TOKEN=<admin token> \
+  llm-gateway start 9b --gpu xtx
+```
+
+## Tests
+`go test ./...` — proxy streaming, routing strip, auth, stop-while-active,
+reservations, agent allowlist. Disruptive tests use mocks only.
+
+## Limitations
+- GPU telemetry degrades to "unavailable" when nvidia-smi/NVML fails (as on this host).
+- Agent `/proxy/` is intentionally 501: backend traffic uses `direct_url`; agents do lifecycle only.
+- Idle-unload flag is parsed but not acted on; auto-load is implemented.
+- Dashboard is a single embedded page (no build step) showing machines/agents with GPU
+  telemetry, backends, usage and recent requests — no historical charts yet.
+- Key `policy`/`models` fields are stored but not enforced; key management is create/list only.
+- No config hot-reload.

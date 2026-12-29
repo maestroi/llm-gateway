@@ -1,0 +1,10 @@
+[Unit]
+Description=LLM GPU Agent (:8102, allowlisted systemd/xtx-model actions only)
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/llm-agent -config /etc/llm-gateway/agent.json
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

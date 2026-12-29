@@ -1,0 +1,47 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LLM Gateway</title><style>
+body{background:#0d1117;color:#e6edf3;font-family:system-ui,sans-serif;margin:0;padding:16px}
+h1{font-size:20px} .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px}
+button{background:#238636;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer;margin:2px}
+button.stop{background:#da3633} pre{white-space:pre-wrap;word-break:break-word}
+table{border-collapse:collapse;width:100%;font-size:13px} td,th{border-bottom:1px solid #30363d;padding:4px 6px;text-align:left}
+.ok{color:#3fb950}.bad{color:#f85149}.muted{color:#8b949e}
+</style></head><body><h1>LLM Gateway</h1>
+<p class="muted">Admin token required for actions. Inference :8100 · Management :8101 · Agents :8102</p>
+<div class="grid">
+<div class="card"><h2>Machines &amp; agents</h2><div id="agents"></div></div>
+<div class="card"><h2>Backends</h2><div id="backends"></div></div>
+<div class="card"><h2>Usage</h2><div id="stats"></div></div>
+<div class="card"><h2>Recent requests</h2><div id="recent"></div></div>
+<div class="card"><h2>API keys</h2><pre id="keys"></pre></div>
+</div>
+<script>
+const tok=prompt('Admin token')||'';
+const H={'Authorization':'Bearer '+tok};
+async function j(p,o={}){const r=await fetch(p,{...o,headers:{...H,'Content-Type':'application/json'}});return r.text()}
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function refresh(){
+ const s=JSON.parse(await j('/admin/status'));
+ document.getElementById('agents').innerHTML=Object.entries(s.agents||{}).map(([id,a])=>{
+  const g=a.gpu||{};
+  const gpu=g.source&&g.source!=='unavailable'
+   ? `${esc(g.name||'')} · ${g.mem_used_mb??'?'}/${g.mem_total_mb??'?'} MiB · ${g.util??'?'}% · ${g.temp_c??'?'}°C · ${g.watts??'?'} W <span class="muted">(${esc(g.source)})</span>`
+   : '<span class="muted">GPU telemetry unavailable</span>';
+  return `<div><b>${esc(id)}</b> ${a.no_agent?'<span class="muted">no agent</span>':a.online?'<span class="ok">● online</span>':'<span class="bad">● offline</span>'} ${a.last_seen?`<span class="muted">last seen ${esc(a.last_seen)}</span>`:''}<br>${gpu}</div>`}).join('')||'<span class="muted">none</span>';
+ document.getElementById('backends').innerHTML=
+  Object.entries(s.backends).map(([id,v])=>`<div><b>${esc(id)}</b> loaded=${v.Loaded} verified=${v.Verified} active=${v.Active} queued=${v.Queued} starting=${v.Starting} manualStop=${v.ManualStop}
+  <button onclick="act('start','${id}')">Start</button><button class="stop" onclick="act('stop','${id}')">Stop</button>
+  <button onclick="act('restart','${id}')">Restart</button></div>`).join('')+
+  `<p>Gaming: ${s.gaming} Reservations: ${esc(JSON.stringify(s.reservations))}</p>
+   <button onclick="act('gaming')">Gaming mode</button><button onclick="act('work')">Work mode</button>`;
+ const st=JSON.parse(await j('/admin/stats'));
+ document.getElementById('stats').innerHTML=`<p>Requests <b>${st.total}</b> · errors <b>${st.errors}</b> · prompt ${st.prompt_tokens} · completion ${st.completion_tokens} · avg ${Math.round(st.avg_duration_ms)} ms · avg TTFT ${Math.round(st.avg_ttfb_ms)} ms</p>`+
+  (st.by_app_model&&st.by_app_model.length?`<table><tr><th>App</th><th>Model</th><th>Req</th><th>In</th><th>Out</th><th>Cost €</th></tr>${st.by_app_model.map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td>${r.Requests}</td><td>${r.Prompt}</td><td>${r.Completion}</td><td>${r.Cost.toFixed(4)}</td></tr>`).join('')}</table>`:'<span class="muted">no requests yet</span>');
+ const rec=JSON.parse(await j('/admin/recent'));
+ document.getElementById('recent').innerHTML=rec&&rec.length?`<table><tr><th>App</th><th>Model</th><th>Backend</th><th>Status</th><th>Tokens</th><th>Dur ms</th><th>Decision</th></tr>${rec.slice(0,20).map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td>${esc(r.Backend)}</td><td>${r.Status}</td><td>${r.PromptTokens}/${r.CompletionTokens}</td><td>${r.DurationMs}</td><td>${esc(r.Decision)}</td></tr>`).join('')}</table>`:'<span class="muted">none</span>';
+ document.getElementById('keys').textContent=await j('/admin/keys');
+}
+async function act(a,id){await j('/admin/'+a,{method:'POST',body:JSON.stringify({backend:id,machine:id})});refresh()}
+refresh(); setInterval(refresh,5000);
+</script></body></html>

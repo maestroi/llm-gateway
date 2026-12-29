@@ -1,0 +1,2 @@
+{"addr": "127.0.0.1:8102", "token": "CHANGE-ME-agent-token", "machine": "4090",
+ "units": ["glimmer-solo", "muse-solo", "qwen4-solo", "caveling-solo", "caveling-long", "swift15-solo", "qwen38-solo", "openemergence-players"]}

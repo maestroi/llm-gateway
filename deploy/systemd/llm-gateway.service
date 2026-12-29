@@ -1,0 +1,11 @@
+[Unit]
+Description=LLM Gateway (inference :8100, management :8101)
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/llm-gateway -config /etc/llm-gateway/config.json
+Restart=on-failure
+Environment=LLM_GATEWAY_TOKEN_FILE=/etc/llm-gateway/admin.token
+
+[Install]
+WantedBy=default.target

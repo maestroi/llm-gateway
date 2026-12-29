@@ -1,0 +1,162 @@
+{
+  "inference_addr": "0.0.0.0:8100",
+  "management_addr": "0.0.0.0:8101",
+  "admin_token": "CHANGE-ME-admin-token",
+  "db_path": "./gateway.db",
+  "max_body_bytes": 33554432,
+  "queue_timeout_seconds": 120,
+  "upstream_timeout_seconds": 3600,
+  "price_per_kwh": 0.3,
+  "machines": [
+    {
+      "id": "4090",
+      "name": "RTX 4090 desktop (used by openloop)",
+      "kind": "nvidia",
+      "direct_url": "http://127.0.0.1:8002",
+      "gpu_watts": 350,
+      "maintenance": true
+    },
+    {
+      "id": "xtx",
+      "name": "RX 7900 XTX",
+      "kind": "amd",
+      "direct_url": "http://xtx.example.lan:8002",
+      "gpu_watts": 355,
+      "agent_url": "http://xtx.example.lan:8102",
+      "agent_token": "CHANGE-ME-agent-token"
+    }
+  ],
+  "backends": [
+    {
+      "id": "glimmer-4090",
+      "machine": "4090",
+      "model": "glimmer15",
+      "unit": "glimmer-solo",
+      "port": 8002,
+      "context": 262144,
+      "max_active": 1,
+      "queue_depth": 4
+    },
+    {
+      "id": "qwen4-4090",
+      "machine": "4090",
+      "model": "qwen4-35b-a3b",
+      "unit": "qwen4-solo",
+      "port": 8002,
+      "context": 262144,
+      "max_active": 1,
+      "queue_depth": 4
+    },
+    {
+      "id": "caveling-4090",
+      "machine": "4090",
+      "model": "caveling-2-mini",
+      "unit": "caveling-solo",
+      "port": 8002,
+      "context": 131072,
+      "max_active": 1,
+      "queue_depth": 4
+    },
+    {
+      "id": "players-4090",
+      "machine": "4090",
+      "model": "qwen3.5-9b",
+      "unit": "openemergence-players",
+      "port": 8003,
+      "context": 393216,
+      "max_active": 48,
+      "queue_depth": 16
+    },
+    {
+      "id": "glimmer-xtx",
+      "machine": "xtx",
+      "model": "glimmer15",
+      "agent_action": "glimmer",
+      "port": 8002,
+      "context": 262144,
+      "max_active": 1,
+      "queue_depth": 4
+    },
+    {
+      "id": "qwen4-xtx",
+      "machine": "xtx",
+      "model": "qwen4-35b-a3b",
+      "agent_action": "qwen4",
+      "port": 8002,
+      "context": 262144,
+      "max_active": 1,
+      "queue_depth": 4
+    },
+    {
+      "id": "qwen3.5-9b-xtx",
+      "machine": "xtx",
+      "model": "qwen3.5-9b",
+      "agent_action": "9b",
+      "port": 8002,
+      "context": 393216,
+      "max_active": 48,
+      "queue_depth": 16
+    }
+  ],
+  "models": [
+    {
+      "name": "glimmer",
+      "backends": [
+        "glimmer-4090",
+        "glimmer-xtx"
+      ],
+      "context": 262144
+    },
+    {
+      "name": "qwen4",
+      "backends": [
+        "qwen4-4090",
+        "qwen4-xtx"
+      ],
+      "context": 262144
+    },
+    {
+      "name": "caveling",
+      "backends": [
+        "caveling-4090"
+      ],
+      "context": 131072
+    },
+    {
+      "name": "players",
+      "backends": [
+        "players-4090"
+      ],
+      "context": 393216
+    },
+    {
+      "name": "qwen3.5-9b",
+      "backends": [
+        "qwen3.5-9b-xtx"
+      ],
+      "context": 393216
+    },
+    {
+      "name": "9b",
+      "backends": [
+        "qwen3.5-9b-xtx"
+      ],
+      "context": 393216
+    }
+  ],
+  "keys": [
+    {
+      "name": "opencode",
+      "key": "CHANGE-ME-inference-key",
+      "policy": "default"
+    },
+    {
+      "name": "players",
+      "key": "CHANGE-ME-players-key",
+      "policy": "default",
+      "models": [
+        "players"
+      ]
+    }
+  ]
+}
