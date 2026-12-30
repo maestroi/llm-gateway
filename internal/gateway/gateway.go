@@ -37,6 +37,12 @@ type BackendState struct {
 	LastUsed   time.Time
 	ManualStop bool
 	Starting   bool
+	// StartingSince is when the current (re)load began; zero when not starting.
+	StartingSince time.Time `json:"starting_since,omitempty"`
+	// LastLoadMs is how long the last successful load took (0 = never loaded).
+	LastLoadMs int64 `json:"last_load_ms,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Context    int    `json:"context,omitempty"`
 }
 
 type Server struct {
@@ -75,7 +81,7 @@ func New(cfg *config.Config, st *store.Store) *Server {
 	s := &Server{cfg: cfg, store: st, states: map[string]*BackendState{}, sems: map[string]chan struct{}{}, affinity: map[string]string{}, reservations: map[string]string{}, machineLocks: map[string]*sync.Mutex{}, agents: map[string]*AgentInfo{}, rate: map[string]*rateBucket{}, prevVerified: map[string]bool{}, prevAgentOK: map[string]bool{}, startTimeout: 3 * time.Minute, stopTimeout: 30 * time.Second}
 	for _, m := range cfg.Machines { s.agents[m.ID] = &AgentInfo{Machine: m.ID} }
 	for _, b := range cfg.Backends {
-		s.states[b.ID] = &BackendState{}
+		s.states[b.ID] = &BackendState{Model: b.Model, Context: b.Context}
 		max := b.MaxActive; if max <= 0 { max = 4 }
 		s.sems[b.ID] = make(chan struct{}, max)
 	}
@@ -110,6 +116,8 @@ func (s *Server) Reload() error {
 	s.cfg = cfg
 	for _, b := range cfg.Backends {
 		if _, ok := s.states[b.ID]; !ok { s.states[b.ID] = &BackendState{} }
+		s.states[b.ID].Model = b.Model
+		s.states[b.ID].Context = b.Context
 		if _, ok := s.sems[b.ID]; !ok { max := b.MaxActive; if max <= 0 { max = 4 }; s.sems[b.ID] = make(chan struct{}, max) }
 	}
 	for id := range s.agents { if cfg.Machine(id) == nil { delete(s.agents, id) } }
@@ -357,9 +365,11 @@ func (s *Server) startLocked(ctx context.Context, b *config.Backend) error {
 	if s.states[b.ID].Loaded { s.mu.Unlock(); return nil }
 	if s.gaming && b.Machine == s.cfg.GamingMachine { s.mu.Unlock(); return fmt.Errorf("gaming mode: %s is excluded", b.Machine) }
 	if holder, ok := s.reservations[b.Machine]; ok { s.mu.Unlock(); return fmt.Errorf("machine %s reserved by %s", b.Machine, holder) }
+	startedAt := time.Now()
 	s.states[b.ID].Starting = true
+	s.states[b.ID].StartingSince = startedAt
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); s.states[b.ID].Starting = false; s.mu.Unlock() }()
+	defer func() { s.mu.Lock(); s.states[b.ID].Starting = false; s.states[b.ID].StartingSince = time.Time{}; s.mu.Unlock() }()
 	// Switching models on a shared port: drain, then stop the incumbent.
 	if err := s.switchOutLocked(b); err != nil { return err }
 	if m := s.cfg.Machine(b.Machine); m != nil && m.Maintenance { return fmt.Errorf("machine %s in maintenance", b.Machine) }
@@ -375,7 +385,7 @@ func (s *Server) startLocked(ctx context.Context, b *config.Backend) error {
 	deadline := time.Now().Add(s.startTimeout)
 	for time.Now().Before(deadline) {
 		s.ProbeBackend(ctx, b)
-		if s.State(b.ID).Verified { s.mu.Lock(); s.states[b.ID].ManualStop = false; s.mu.Unlock(); return nil }
+		if s.State(b.ID).Verified { s.mu.Lock(); s.states[b.ID].ManualStop = false; s.states[b.ID].LastLoadMs = time.Since(startedAt).Milliseconds(); s.mu.Unlock(); return nil }
 		time.Sleep(200 * time.Millisecond)
 	}
 	return fmt.Errorf("backend %s did not become ready/verified", b.ID)
@@ -838,8 +848,9 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 			if b == nil { for i := range s.cfg.Backends { if s.cfg.Backends[i].Model == req.Model { b = &s.cfg.Backends[i] } } }
 		}
 		if b == nil { http.Error(w, "unknown backend/model", 404); return }
+		if st := s.State(b.ID); st.Loaded { json.NewEncoder(w).Encode(map[string]any{"ok": true, "already_loaded": true, "load_ms": st.LastLoadMs}); return }
 		if err := s.StartBackend(r.Context(), b); err != nil { http.Error(w, err.Error(), 409); return }
-		w.Write([]byte(`{"ok":true}`))
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "already_loaded": false, "load_ms": s.State(b.ID).LastLoadMs})
 	case rest == "stop" && r.Method == http.MethodPost:
 		var req struct{ Backend, Machine string }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
 		if req.Machine != "" {

@@ -104,6 +104,19 @@ LLM_GATEWAY_MGMT=http://127.0.0.1:8101 LLM_GATEWAY_TOKEN=<admin token> \
   llm-gateway start 9b --gpu xtx
 ```
 
+## MCP (agents inspecting the gateway)
+
+`cmd/mcp` is a stdio MCP server proxying the management API, so agents
+(OpenCode) can call `gateway_status`, `gateway_stats`, `gateway_recent`,
+`gateway_start`/`stop`/`restart`, `gateway_gaming`/`work` instead of
+shelling out to curl. Build it and register it (see the `llm-gateway`
+entry in `~/.config/opencode/opencode.json`):
+
+```sh
+go build -o ~/.local/bin/llm-gateway-mcp ./cmd/mcp
+# env: LLM_GATEWAY_MGMT (default http://127.0.0.1:8101), LLM_GATEWAY_TOKEN (admin token)
+```
+
 ## Tests
 `go test ./...` — proxy streaming, routing strip, auth, stop-while-active,
 reservations, agent allowlist. Disruptive tests use mocks only.

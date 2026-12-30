@@ -111,3 +111,30 @@ func TestMetricsAndStats(t *testing.T) {
 	if !strings.Contains(string(b), "llm_requests_total") { t.Fatalf("metrics missing: %s", b) }
 	_ = time.Now()
 }
+
+func TestStartAlreadyLoadedAndStatusContext(t *testing.T) {
+	be := mockBackend(t)
+	s := testServer(t, be.URL) // probes, so glimmer-4090 is loaded
+	h := s.ManagementHandler()
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer admin")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	var start struct {
+		OK            bool `json:"ok"`
+		AlreadyLoaded bool `json:"already_loaded"`
+	}
+	if w := call("POST", "/admin/start", `{"backend":"glimmer-4090"}`); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &start) != nil || !start.OK || !start.AlreadyLoaded {
+		t.Fatalf("start on loaded backend: %d %s", w.Code, w.Body.String())
+	}
+	var status struct{ Backends map[string]struct{ Context int; Model string } }
+	if w := call("GET", "/admin/status", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil {
+		t.Fatalf("status: %d %s", w.Code, w.Body.String())
+	}
+	if b := status.Backends["glimmer-4090"]; b.Context != 262144 || b.Model != "glimmer15" {
+		t.Fatalf("status backend: %+v", b)
+	}
+}
