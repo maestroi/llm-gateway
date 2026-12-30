@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"time"
@@ -39,7 +40,39 @@ func Open(path string) (*Store, error) {
 		machine TEXT, ts TEXT, mem_used_mb INT, mem_total_mb INT, util INT, temp_c INT, watts REAL, source TEXT)`)
 	if err != nil { return nil, err }
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v TEXT)`)
+	if err != nil { return nil, err }
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS api_keys(
+		name TEXT PRIMARY KEY, hash TEXT, policy TEXT, models TEXT, rate_per_min INT)`)
 	return &Store{DB: db}, nil
+}
+
+type APIKeyRecord struct {
+	Name string; Hash string; Policy string; Models []string; RatePerMin int
+}
+
+func (s *Store) UpsertKey(r APIKeyRecord) error {
+	models, _ := json.Marshal(r.Models)
+	_, err := s.DB.Exec(`INSERT INTO api_keys VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET hash=excluded.hash, policy=excluded.policy, models=excluded.models, rate_per_min=excluded.rate_per_min`,
+		r.Name, r.Hash, r.Policy, string(models), r.RatePerMin)
+	return err
+}
+func (s *Store) DeleteKey(name string) (bool, error) {
+	res, err := s.DB.Exec(`DELETE FROM api_keys WHERE name=?`, name)
+	if err != nil { return false, err }
+	n, _ := res.RowsAffected(); return n > 0, nil
+}
+func (s *Store) ListKeys() ([]APIKeyRecord, error) {
+	rows, err := s.DB.Query(`SELECT name, hash, policy, models, rate_per_min FROM api_keys ORDER BY name`)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var out []APIKeyRecord
+	for rows.Next() {
+		var r APIKeyRecord; var models string
+		if err := rows.Scan(&r.Name, &r.Hash, &r.Policy, &models, &r.RatePerMin); err != nil { return nil, err }
+		_ = json.Unmarshal([]byte(models), &r.Models)
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) Insert(r Request) error {

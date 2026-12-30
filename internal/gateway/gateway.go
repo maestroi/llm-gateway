@@ -13,7 +13,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -74,23 +73,25 @@ func New(cfg *config.Config, st *store.Store) *Server {
 		max := b.MaxActive; if max <= 0 { max = 4 }
 		s.sems[b.ID] = make(chan struct{}, max)
 	}
+	s.loadKeys() // DB is the source of truth; config keys seed it on first start
 	return s
 }
 
 func (s *Server) SetConfigPath(p string) { s.cfgPath = p }
 
-// persistKeys writes only the "keys" array back to the config file, leaving
-// every other byte (incl. agent tokens, which Machine.MarshalJSON strips)
-// untouched. Caller must hold s.mu. No-op when no config path is set (tests).
-func (s *Server) persistKeys() error {
-	if s.cfgPath == "" { return nil }
-	data, err := os.ReadFile(s.cfgPath); if err != nil { return err }
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil { return err }
-	keys, err := json.Marshal(s.cfg.Keys); if err != nil { return err }
-	raw["keys"] = keys
-	out, err := json.MarshalIndent(raw, "", "  "); if err != nil { return err }
-	return os.WriteFile(s.cfgPath, append(out, '\n'), 0o600)
+// loadKeys seeds the DB from config keys not yet stored, then replaces
+// cfg.Keys with the DB records (hash only). Caller must hold s.mu, or be New.
+func (s *Server) loadKeys() {
+	recs, err := s.store.ListKeys(); if err != nil { log.Printf("load keys: %v", err); return }
+	known := map[string]bool{}; for _, r := range recs { known[r.Name] = true }
+	for _, k := range s.cfg.Keys { // seed only names the DB doesn't know yet
+		if known[k.Name] || (k.Key == "" && k.Hash == "") { continue }
+		hash := k.Hash; if hash == "" { hash = config.HashKey(k.Key) }
+		if err := s.store.UpsertKey(store.APIKeyRecord{Name: k.Name, Hash: hash, Policy: k.Policy, Models: k.Models, RatePerMin: k.RatePerMin}); err == nil { known[k.Name] = true }
+	}
+	recs, _ = s.store.ListKeys()
+	s.cfg.Keys = nil
+	for _, r := range recs { s.cfg.Keys = append(s.cfg.Keys, config.APIKey{Name: r.Name, Hash: r.Hash, Policy: r.Policy, Models: r.Models, RatePerMin: r.RatePerMin}) }
 }
 
 // Reload re-reads the config file, preserving live backend state for backends
@@ -107,6 +108,7 @@ func (s *Server) Reload() error {
 	}
 	for id := range s.agents { if cfg.Machine(id) == nil { delete(s.agents, id) } }
 	for _, m := range cfg.Machines { if _, ok := s.agents[m.ID]; !ok { s.agents[m.ID] = &AgentInfo{Machine: m.ID} } }
+	s.loadKeys()
 	return nil
 }
 
@@ -823,22 +825,21 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		for _, k := range s.cfg.Keys { out = append(out, map[string]any{"name": k.Name, "policy": k.Policy, "models": k.Models, "rate_per_min": k.RatePerMin}) }
 		json.NewEncoder(w).Encode(out)
 	case rest == "keys" && r.Method == http.MethodPost:
-		var req struct{ Name, Key, Policy string; Models []string; RatePerMin int }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
+		var req struct{ Name, Key, Policy string; Models []string `json:"models"`; RatePerMin int `json:"rate_per_min"` }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
 		if req.Name == "" { http.Error(w, "name required", 400); return }
 		if req.Key == "" { req.Key = "gw-" + randomHex(24) } // server-generated; shown once below
 		s.mu.Lock()
 		for _, k := range s.cfg.Keys { if k.Name == req.Name { s.mu.Unlock(); http.Error(w, "key name already exists", 409); return } }
 		for _, m := range req.Models { if s.cfg.Logical(m) == nil { s.mu.Unlock(); http.Error(w, "unknown model: "+m, 400); return } }
-		s.cfg.Keys = append(s.cfg.Keys, config.APIKey{Name: req.Name, Key: req.Key, Hash: config.HashKey(req.Key), Policy: req.Policy, Models: req.Models, RatePerMin: req.RatePerMin})
-		if err := s.persistKeys(); err != nil { log.Printf("persist keys: %v (kept in memory)", err) }
+		if err := s.store.UpsertKey(store.APIKeyRecord{Name: req.Name, Hash: config.HashKey(req.Key), Policy: req.Policy, Models: req.Models, RatePerMin: req.RatePerMin}); err != nil { s.mu.Unlock(); http.Error(w, "store key: "+err.Error(), 500); return }
+		s.cfg.Keys = append(s.cfg.Keys, config.APIKey{Name: req.Name, Hash: config.HashKey(req.Key), Policy: req.Policy, Models: req.Models, RatePerMin: req.RatePerMin})
 		s.mu.Unlock()
 		json.NewEncoder(w).Encode(map[string]string{"name": req.Name, "key": req.Key})
 	case rest == "keys" && r.Method == http.MethodDelete:
 		name := r.URL.Query().Get("name")
-		s.mu.Lock(); kept := s.cfg.Keys[:0]
-		for _, k := range s.cfg.Keys { if k.Name != name { kept = append(kept, k) } }
-		found := len(kept) != len(s.cfg.Keys); s.cfg.Keys = kept
-		if found { if err := s.persistKeys(); err != nil { log.Printf("persist keys: %v (kept in memory)", err) } }
+		s.mu.Lock()
+		found, err := s.store.DeleteKey(name); if err != nil { s.mu.Unlock(); http.Error(w, "store key: "+err.Error(), 500); return }
+		if found { kept := s.cfg.Keys[:0]; for _, k := range s.cfg.Keys { if k.Name != name { kept = append(kept, k) } }; s.cfg.Keys = kept }
 		s.mu.Unlock()
 		if !found { http.Error(w, "unknown key", 404); return }
 		w.Write([]byte(`{"ok":true}`))
@@ -846,8 +847,9 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Name string }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
 		newKey := "gw-" + randomHex(24)
 		s.mu.Lock(); found := false
-		for i := range s.cfg.Keys { if s.cfg.Keys[i].Name == req.Name { s.cfg.Keys[i].Key, s.cfg.Keys[i].Hash = newKey, config.HashKey(newKey); found = true } }
-		if found { if err := s.persistKeys(); err != nil { log.Printf("persist keys: %v (kept in memory)", err) } }
+		for i := range s.cfg.Keys { if s.cfg.Keys[i].Name == req.Name {
+			if err := s.store.UpsertKey(store.APIKeyRecord{Name: req.Name, Hash: config.HashKey(newKey), Policy: s.cfg.Keys[i].Policy, Models: s.cfg.Keys[i].Models, RatePerMin: s.cfg.Keys[i].RatePerMin}); err != nil { s.mu.Unlock(); http.Error(w, "store key: "+err.Error(), 500); return }
+			s.cfg.Keys[i].Hash = config.HashKey(newKey); found = true } }
 		s.mu.Unlock()
 		if !found { http.Error(w, "unknown key", 404); return }
 		json.NewEncoder(w).Encode(map[string]string{"name": req.Name, "key": newKey})

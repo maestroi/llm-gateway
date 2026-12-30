@@ -62,12 +62,8 @@ func TestKeyDeleteAndRotate(t *testing.T) {
 	if code, _ := h("DELETE", "/admin/keys?name=test", ""); code != 404 { t.Fatalf("second delete want 404 got %d", code) }
 }
 
-func TestKeyCreatePersists(t *testing.T) {
+func TestKeyCreateDurable(t *testing.T) {
 	s := testServer(t, mockBackend(t).URL)
-	path := filepath.Join(t.TempDir(), "config.json")
-	data, _ := json.Marshal(s.cfg)
-	if err := os.WriteFile(path, data, 0o600); err != nil { t.Fatal(err) }
-	s.SetConfigPath(path)
 	srv := httptest.NewServer(s.ManagementHandler()); defer srv.Close()
 	h := func(method, p, body string) (int, []byte) {
 		req, _ := http.NewRequest(method, srv.URL+p, strings.NewReader(body))
@@ -81,8 +77,13 @@ func TestKeyCreatePersists(t *testing.T) {
 	if !strings.HasPrefix(created.Key, "gw-") { t.Fatalf("server-generated key: %q", created.Key) }
 	if code, _ := h("POST", "/admin/keys", `{"name":"newapp"}`); code != 409 { t.Fatalf("duplicate want 409 got %d", code) }
 	if code, _ := h("POST", "/admin/keys", `{"name":"bad","models":["nope"]}`); code != 400 { t.Fatalf("unknown model want 400 got %d", code) }
-	saved, _ := os.ReadFile(path)
-	if !strings.Contains(string(saved), created.Key) || !strings.Contains(string(saved), `"admin_token": "admin"`) { t.Fatal("persisted file missing new key or other config") }
+	// Restart: fresh Server + Store on the same DB, config with no keys at all.
+	st2, err := store.Open(s.cfg.DBPath); if err != nil { t.Fatal(err) }
+	cfg2 := &config.Config{AdminToken: "admin", DBPath: s.cfg.DBPath, Machines: s.cfg.Machines, Backends: s.cfg.Backends, Models: s.cfg.Models}
+	s2 := New(cfg2, st2)
+	found := false
+	for _, k := range s2.cfg.Keys { if k.Name == "newapp" && k.Hash == config.HashKey(created.Key) && k.RatePerMin == 60 { found = true } }
+	if !found { t.Fatalf("key not durable across restart: %+v", s2.cfg.Keys) }
 }
 
 func TestStatsSinceAndGPUHistory(t *testing.T) {
