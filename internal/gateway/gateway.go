@@ -187,7 +187,7 @@ func (s *Server) auth(r *http.Request) (config.APIKey, bool) {
 }
 func (s *Server) adminAuth(r *http.Request) bool {
 	if s.cfg.AdminToken == "" { return false }
-	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	tok := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer "))
 	return subtle.ConstantTimeCompare([]byte(tok), []byte(s.cfg.AdminToken)) == 1
 }
 
@@ -614,7 +614,9 @@ func parseUsage(data []byte, stream bool) (int, int) {
 func (s *Server) record(app, model string, b *config.Backend, status int, stream bool, pt, ct int, ttfb int64, dur time.Duration, queueMs int64, decision, fallback string) {
 	if ttfb < 0 { ttfb = 0 }
 	var tps float64
-	if ct > 0 && dur.Seconds() > 0 { tps = float64(ct) / dur.Seconds() }
+	gen := dur // streaming: exclude TTFT (prefill) so tok/s reflects decode only
+	if stream && ttfb > 0 && dur > time.Duration(ttfb)*time.Millisecond { gen = dur - time.Duration(ttfb)*time.Millisecond }
+	if ct > 0 && gen.Seconds() > 0 { tps = float64(ct) / gen.Seconds() }
 	cost := 0.0
 	if m := s.cfg.Machine(b.Machine); m != nil && m.GPUWatts > 0 {
 		cost = m.GPUWatts / 1000 * dur.Hours() * s.cfg.PricePerKWh // estimated
@@ -887,8 +889,9 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	st, _ := s.store.Stats(time.Time{}) // all-time averages; nil-safe below
 	s.metricsMu.Lock(); defer s.metricsMu.Unlock()
-	fmt.Fprintf(w, "# HELP llm_requests_total Total requests\nllm_requests_total %d\n# HELP llm_requests_errors Total errors\nllm_requests_errors %d\n# HELP llm_active_requests Active requests\nllm_active_requests %d\n# HELP llm_tokens_total Tokens by direction\nllm_tokens_total{direction=\"input\"} %d\nllm_tokens_total{direction=\"output\"} %d\n# HELP llm_agent_online Agent liveness (1=polled successfully within 45s)\n", s.metrics.reqTotal, s.metrics.reqErr, s.metrics.active, s.metrics.tokensIn, s.metrics.tokensOut)
+	fmt.Fprintf(w, "# HELP llm_requests_total Total requests\nllm_requests_total %d\n# HELP llm_requests_errors Total errors\nllm_requests_errors %d\n# HELP llm_active_requests Active requests\nllm_active_requests %d\n# HELP llm_tokens_total Tokens by direction\nllm_tokens_total{direction=\"input\"} %d\nllm_tokens_total{direction=\"output\"} %d\n# HELP llm_avg_tokens_per_second Mean decode tok/s over requests with usage\nllm_avg_tokens_per_second %v\n# HELP llm_avg_duration_ms Mean request duration\nllm_avg_duration_ms %v\n# HELP llm_avg_ttfb_ms Mean time to first byte\nllm_avg_ttfb_ms %v\n# HELP llm_agent_online Agent liveness (1=polled successfully within 45s)\n", s.metrics.reqTotal, s.metrics.reqErr, s.metrics.active, s.metrics.tokensIn, s.metrics.tokensOut, st["avg_tps"], st["avg_duration_ms"], st["avg_ttfb_ms"])
 	s.mu.Lock(); defer s.mu.Unlock()
 	for _, m := range s.cfg.Machines {
 		if m.AgentURL == "" { continue }

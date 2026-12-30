@@ -18,6 +18,17 @@ var token = flag.String("token", envOr("LLM_GATEWAY_TOKEN", ""), "admin token")
 
 func envOr(k, d string) string { if v := os.Getenv(k); v != "" { return v }; return d }
 
+// sanitizeToken forgives pasting the whole config.json / a quoted value as the token.
+func sanitizeToken(t string) string {
+	t = strings.TrimSpace(strings.Trim(t, `"'`))
+	if strings.HasPrefix(t, "{") {
+		var c struct{ AdminToken string `json:"admin_token"` }
+		if json.Unmarshal([]byte(t), &c) == nil && c.AdminToken != "" { return c.AdminToken }
+	}
+	if f := strings.Fields(t); len(f) > 0 { t = f[0] }
+	return strings.Trim(t, `"'`)
+}
+
 func call(method, path string, body any) (string, error) {
 	var rdr io.Reader
 	if body != nil { b, _ := json.Marshal(body); rdr = bytes.NewReader(b) }
@@ -51,6 +62,7 @@ func defaultToken() string {
 
 func main() {
 	flag.Parse()
+	*token = sanitizeToken(*token)
 	if *token == "" { *token = defaultToken() }
 	args := flag.Args()
 	if len(args) == 0 { usage(); os.Exit(2) }

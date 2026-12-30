@@ -84,20 +84,20 @@ func (s *Store) Insert(r Request) error {
 
 func (s *Store) Stats(since time.Time) (map[string]any, error) {
 	var total, errs, pt, ct int64
-	var avgDur, avgTTFB float64
-	q := `SELECT COUNT(*), COALESCE(SUM(status>=400),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(AVG(duration_ms),0), COALESCE(AVG(ttfb_ms),0) FROM requests`
-	q2 := `SELECT app, model, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cost),0) FROM requests GROUP BY app, model ORDER BY 3 DESC LIMIT 50`
+	var avgDur, avgTTFB, avgTPS, avgQueue float64
+	q := `SELECT COUNT(*), COALESCE(SUM(status>=400),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(AVG(duration_ms),0), COALESCE(AVG(ttfb_ms),0), COALESCE(AVG(CASE WHEN tps>0 THEN tps END),0), COALESCE(AVG(queue_ms),0) FROM requests`
+	q2 := `SELECT app, model, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cost),0), COALESCE(AVG(CASE WHEN tps>0 THEN tps END),0) FROM requests GROUP BY app, model ORDER BY 3 DESC LIMIT 50`
 	var args []any
-	if !since.IsZero() { q += ` WHERE created_at >= ?`; q2 = `SELECT app, model, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cost),0) FROM requests WHERE created_at >= ? GROUP BY app, model ORDER BY 3 DESC LIMIT 50`; args = append(args, since.Format(time.RFC3339Nano)) }
-	err := s.DB.QueryRow(q, args...).Scan(&total, &errs, &pt, &ct, &avgDur, &avgTTFB)
+	if !since.IsZero() { q += ` WHERE created_at >= ?`; q2 = `SELECT app, model, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cost),0), COALESCE(AVG(CASE WHEN tps>0 THEN tps END),0) FROM requests WHERE created_at >= ? GROUP BY app, model ORDER BY 3 DESC LIMIT 50`; args = append(args, since.Format(time.RFC3339Nano)) }
+	err := s.DB.QueryRow(q, args...).Scan(&total, &errs, &pt, &ct, &avgDur, &avgTTFB, &avgTPS, &avgQueue)
 	if err != nil { return nil, err }
 	rows, err := s.DB.Query(q2, args...)
 	if err != nil { return nil, err }
 	defer rows.Close()
-	type agg struct{ App, Model string; Requests, Prompt, Completion int64; Cost float64 }
+	type agg struct{ App, Model string; Requests, Prompt, Completion int64; Cost float64; AvgTPS float64 }
 	var by []agg
-	for rows.Next() { var a agg; rows.Scan(&a.App, &a.Model, &a.Requests, &a.Prompt, &a.Completion, &a.Cost); by = append(by, a) }
-	return map[string]any{"total": total, "errors": errs, "prompt_tokens": pt, "completion_tokens": ct, "avg_duration_ms": avgDur, "avg_ttfb_ms": avgTTFB, "by_app_model": by}, nil
+	for rows.Next() { var a agg; rows.Scan(&a.App, &a.Model, &a.Requests, &a.Prompt, &a.Completion, &a.Cost, &a.AvgTPS); by = append(by, a) }
+	return map[string]any{"total": total, "errors": errs, "prompt_tokens": pt, "completion_tokens": ct, "avg_duration_ms": avgDur, "avg_ttfb_ms": avgTTFB, "avg_queue_ms": avgQueue, "avg_tps": avgTPS, "by_app_model": by}, nil
 }
 
 func (s *Store) Recent(n int) ([]Request, error) {

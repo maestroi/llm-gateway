@@ -118,9 +118,9 @@ func TestStatsSinceAndGPUHistory(t *testing.T) {
 	st, err := store.Open(t.TempDir() + "/g.db"); if err != nil { t.Fatal(err) }
 	now := time.Now()
 	_ = st.Insert(store.Request{ID: "old", App: "a", Model: "m", Status: 200, PromptTokens: 10, CreatedAt: now.Add(-48 * time.Hour)})
-	_ = st.Insert(store.Request{ID: "new", App: "a", Model: "m", Status: 200, PromptTokens: 20, CreatedAt: now})
+	_ = st.Insert(store.Request{ID: "new", App: "a", Model: "m", Status: 200, PromptTokens: 20, CompletionTokens: 10, DurationMs: 1000, TPS: 20, CreatedAt: now})
 	v, _ := st.Stats(now.Add(-24 * time.Hour))
-	if v["total"] != int64(1) || v["prompt_tokens"] != int64(20) { t.Fatalf("since filter: %v", v) }
+	if v["total"] != int64(1) || v["prompt_tokens"] != int64(20) || v["avg_tps"] != float64(20) { t.Fatalf("since filter: %v", v) }
 	_ = st.InsertGPUSample("4090", now.Add(-time.Hour), 1000, 24564, 42, 55, 210, "nvidia-smi")
 	_ = st.InsertGPUSample("4090", now, 2000, 24564, 80, 60, 300, "nvidia-smi")
 	hist, _ := st.GPUHistory("4090", now.Add(-2*time.Hour), 10)
