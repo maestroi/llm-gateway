@@ -43,6 +43,7 @@ type BackendState struct {
 	LastLoadMs int64 `json:"last_load_ms,omitempty"`
 	Model      string `json:"model,omitempty"`
 	Context    int    `json:"context,omitempty"`
+	Machine    string `json:"machine,omitempty"`
 }
 
 type Server struct {
@@ -81,7 +82,7 @@ func New(cfg *config.Config, st *store.Store) *Server {
 	s := &Server{cfg: cfg, store: st, states: map[string]*BackendState{}, sems: map[string]chan struct{}{}, affinity: map[string]string{}, reservations: map[string]string{}, machineLocks: map[string]*sync.Mutex{}, agents: map[string]*AgentInfo{}, rate: map[string]*rateBucket{}, prevVerified: map[string]bool{}, prevAgentOK: map[string]bool{}, startTimeout: 3 * time.Minute, stopTimeout: 30 * time.Second}
 	for _, m := range cfg.Machines { s.agents[m.ID] = &AgentInfo{Machine: m.ID} }
 	for _, b := range cfg.Backends {
-		s.states[b.ID] = &BackendState{Model: b.Model, Context: b.Context}
+		s.states[b.ID] = &BackendState{Model: b.Model, Context: b.Context, Machine: b.Machine}
 		max := b.MaxActive; if max <= 0 { max = 4 }
 		s.sems[b.ID] = make(chan struct{}, max)
 	}
@@ -118,6 +119,7 @@ func (s *Server) Reload() error {
 		if _, ok := s.states[b.ID]; !ok { s.states[b.ID] = &BackendState{} }
 		s.states[b.ID].Model = b.Model
 		s.states[b.ID].Context = b.Context
+		s.states[b.ID].Machine = b.Machine
 		if _, ok := s.sems[b.ID]; !ok { max := b.MaxActive; if max <= 0 { max = 4 }; s.sems[b.ID] = make(chan struct{}, max) }
 	}
 	for id := range s.agents { if cfg.Machine(id) == nil { delete(s.agents, id) } }
