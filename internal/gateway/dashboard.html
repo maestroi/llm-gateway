@@ -144,7 +144,7 @@ async function act(a,id){
  const btns=[...document.querySelectorAll('#backends button, .modebar button')];
  btns.forEach(b=>b.disabled=true);
  $('live').className='pill warn';$('live').innerHTML='<span class="dot warn"></span>working…';
- try{await j('/admin/'+a,{method:'POST',body:JSON.stringify({backend:id,machine:id})});stickyErr=false;$('err').style.display='none';}
+ try{await j('/admin/'+a,{method:'POST',body:JSON.stringify(id?{backend:id}:{})});stickyErr=false;$('err').style.display='none';}
  catch(e){if(e.message.startsWith('401')){logout();return;}showErr(e);}
  refresh(); // re-enables buttons from fresh state; sticky error survives clearErr()
 }
