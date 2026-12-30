@@ -15,7 +15,8 @@ services:
       - llm_gateway_config_v3
     deploy:
       replicas: 1
-      stop_grace_period: 60s # let the gateway drain in-flight (streaming) requests
+      # stop_grace_period is set via `docker service update --stop-grace-period 60s`
+      # (Swarm's stack schema rejects it in the file).
       update_config:
         parallelism: 1
         order: stop-first
