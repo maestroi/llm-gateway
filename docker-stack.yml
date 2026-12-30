@@ -25,7 +25,11 @@ services:
       # (Swarm's stack schema rejects it in the file).
       update_config:
         parallelism: 1
-        order: stop-first
+        # start-first: the new task must be serving before the old one stops,
+        # or Traefik returns a plain-text 404 (no backend) that clients like
+        # OpenCode don't retry. Two tasks briefly share the DB volume; WAL +
+        # busy_timeout tolerate it, and the old task drains via Shutdown.
+        order: start-first
         failure_action: rollback
       labels:
         traefik.enable: "true"
