@@ -507,12 +507,28 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 	var stream bool
 	_ = json.Unmarshal(req["stream"], &stream)
 	var buf bytes.Buffer
-	tee := io.TeeReader(resp.Body, &buf)
+	// Record time to first byte (headers alone are not TTFT for streaming).
+	ttfb := int64(-1)
+	tee := io.TeeReader(&firstByteReader{r: resp.Body, start: start, ttfb: &ttfb}, &buf)
 	_, _ = io.Copy(w, tee)
 	dur := time.Since(start)
 	pt, ct := parseUsage(buf.Bytes(), stream)
-	s.record(app, logical, b, resp.StatusCode, stream, pt, ct, dur.Milliseconds(), dur, queueMs, decision, "")
+	s.record(app, logical, b, resp.StatusCode, stream, pt, ct, ttfb, dur, queueMs, decision, "")
 	if resp.StatusCode >= 400 { s.metricsMu.Lock(); s.metrics.reqErr++; s.metricsMu.Unlock() }
+}
+
+// firstByteReader stamps *ttfb on the first successful Read.
+type firstByteReader struct {
+	r     io.Reader
+	start time.Time
+	ttfb  *int64
+	done  bool
+}
+
+func (f *firstByteReader) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if n > 0 && !f.done { f.done = true; *f.ttfb = time.Since(f.start).Milliseconds() }
+	return n, err
 }
 
 func parseUsage(data []byte, stream bool) (int, int) {
@@ -531,6 +547,7 @@ func parseUsage(data []byte, stream bool) (int, int) {
 }
 
 func (s *Server) record(app, model string, b *config.Backend, status int, stream bool, pt, ct int, ttfb int64, dur time.Duration, queueMs int64, decision, fallback string) {
+	if ttfb < 0 { ttfb = 0 }
 	var tps float64
 	if ct > 0 && dur.Seconds() > 0 { tps = float64(ct) / dur.Seconds() }
 	cost := 0.0
