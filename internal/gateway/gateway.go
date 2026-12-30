@@ -458,6 +458,9 @@ type routingPrefs struct {
 }
 
 func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
+	if s.shuttingDown.Load() { // draining: fail fast with a retryable 503, not a dropped connection
+		http.Error(w, `{"error":{"message":"gateway shutting down, retry shortly"}}`, http.StatusServiceUnavailable); return
+	}
 	key, ok := s.auth(r)
 	app := key.Name
 	if !ok { http.Error(w, `{"error":{"message":"invalid api key"}}`, http.StatusUnauthorized); return }
@@ -659,6 +662,11 @@ func (s *Server) InferenceHandler() http.Handler {
 	// OpenLoop releases a finished session's slot here (muse-server extension).
 	// Unauthenticated by design: it only drops routing affinity, and OpenLoop
 	// sends no key. Unknown ids are a no-op.
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// JSON error shape (not Go's plain-text 404): clients like OpenCode
+		// only retry 5xx, and a bare 404 looks like a permanent failure.
+		http.Error(w, `{"error":{"message":"not found"}}`, http.StatusNotFound)
+	})
 	mux.HandleFunc("/v1/sessions/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete { http.Error(w, "method not allowed", 405); return }
 		s.mu.Lock(); delete(s.affinity, strings.TrimPrefix(r.URL.Path, "/v1/sessions/")); s.mu.Unlock()

@@ -102,6 +102,18 @@ func TestSessionAffinityHeaderAndRelease(t *testing.T) {
 	if pinned { t.Fatal("release did not drop affinity") }
 }
 
+func TestDrainingAndUnknownPathReturnJSON(t *testing.T) {
+	s := testServer(t, mockBackend(t).URL)
+	srv := httptest.NewServer(s.InferenceHandler()); defer srv.Close()
+	resp, err := http.Get(srv.URL + "/v1/nope"); if err != nil { t.Fatal(err) }; resp.Body.Close()
+	if resp.StatusCode != 404 { t.Fatalf("unknown path: %d", resp.StatusCode) }
+	s.Shutdown()
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"glimmer","messages":[]}`))
+	req.Header.Set("Authorization", "Bearer secret-key")
+	resp, err = http.DefaultClient.Do(req); if err != nil { t.Fatal(err) }; resp.Body.Close()
+	if resp.StatusCode != 503 { t.Fatalf("draining: want 503 got %d", resp.StatusCode) }
+}
+
 func TestStatsSinceAndGPUHistory(t *testing.T) {
 	st, err := store.Open(t.TempDir() + "/g.db"); if err != nil { t.Fatal(err) }
 	now := time.Now()
