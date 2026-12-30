@@ -708,6 +708,7 @@ func (s *Server) InferenceHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", s.handleModels)
 	mux.HandleFunc("/v1/chat/completions", s.handleInference)
+	mux.HandleFunc("/v1/responses", s.handleResponses)
 	mux.HandleFunc("/v1/completions", s.handleInference)
 	mux.HandleFunc("/v1/embeddings", s.handleInference)
 	// OpenLoop releases a finished session's slot here (muse-server extension).
