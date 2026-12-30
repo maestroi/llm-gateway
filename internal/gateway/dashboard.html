@@ -102,6 +102,10 @@ function showErr(e){stickyErr=true;$('err').style.display='block';$('errText').t
  $('live').className='pill bad';$('live').innerHTML='<span class="dot off"></span>error';}
 function dismissErr(){stickyErr=false;$('err').style.display='none';}
 function clearErr(){if(!stickyErr)$('err').style.display='none';$('live').className='pill ok';$('live').innerHTML='<span class="dot"></span>live';}
+// Only touch the DOM when the rendered HTML actually changed — rebuilding
+// every 5s resets scroll positions and flashes the whole page.
+const _cache={};let _histTick=0;
+function setHTML(id,html){const el=$(id);if(_cache[id]===html)return;_cache[id]=html;const st=el.scrollTop;el.innerHTML=html;el.scrollTop=st;}
 async function refresh(){
  if(!tok){showLogin();return;}
  try{
@@ -112,33 +116,33 @@ async function refresh(){
    const totalActive=bb.reduce((n,v)=>n+(v.Active||0),0);
    $('busy').className='pill '+(busyBackends?'busy':'idle');
    $('busy').textContent=busyBackends?`🔥 ${busyBackends} busy · ${totalActive} active`:'😴 all idle';
-   $('agents').innerHTML=Object.entries(s.agents||{}).map(([id,a])=>{
+   setHTML('agents',Object.entries(s.agents||{}).map(([id,a])=>{
    const g=a.gpu||{};const has=g.source&&g.source!=='unavailable';const util=Number(g.util??-1);
    const state=a.no_agent?'<span class="pill">no agent</span>':a.online?(util>=50?'<span class="pill busy">🔥 busy</span>':'<span class="pill ok">● online</span>'):'<span class="pill bad">● offline</span>';
    const gpu=has?`<div style="margin-top:10px"><div style="display:flex;gap:10px;align-items:center"><b style="font-size:13px">${esc(g.name||'GPU')}</b><span class="meter"><i style="width:${pct(g.mem_used_mb,g.mem_total_mb)}%"></i></span><span class="muted" style="font-size:12px">${fmtMem(g.mem_used_mb)} / ${fmtMem(g.mem_total_mb)}</span></div>
      <div class="kv"><div><b>${esc(g.util??'?')}%</b><span>util</span></div><div><b>${esc(g.temp_c??'?')}°C</b><span>temp</span></div><div><b>${esc(g.watts??'?')} W</b><span>power</span></div></div>
      <span class="muted" style="font-size:12px">via ${esc(g.source)}${a.last_seen?` · last seen ${fmtAgo(a.last_seen)}`:''}</span></div>`
     :'<p class="muted" style="margin:10px 0 0">GPU telemetry unavailable</p>';
-   return `<div class="agent"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between"><span><b>${esc(id)}</b> <span class="muted">${esc(machName[id]||'')}</span></span>${state}</div>${gpu}<div data-gpu-history="${esc(id)}"></div></div>`}).join('')||'<span class="muted">none</span>';
-   loadGpuHistory();
-   $('backends').innerHTML=Object.entries(s.backends||{}).map(([id,v])=>`<div class="row">
+   return `<div class="agent"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between"><span><b>${esc(id)}</b> <span class="muted">${esc(machName[id]||'')}</span></span>${state}</div>${gpu}<div data-gpu-history="${esc(id)}"></div></div>`}).join('')||'<span class="muted">none</span>');
+   if(++_histTick%6===0) loadGpuHistory();
+   setHTML('backends',Object.entries(s.backends||{}).map(([id,v])=>`<div class="row">
     <div><b>${esc(id)}</b><br>${busyPill(v.Active,v.Queued,v.Starting)}
     <span class="pill ${v.Loaded?'ok':'warn'}">${v.Loaded?'loaded':'not loaded'}</span>
     <span class="pill ${v.Verified?'ok':'warn'}">${v.Verified?'verified':'unverified'}</span>
     <span class="ministat"><b>${v.Active}</b>active</span><span class="ministat"><b>${v.Queued}</b>queued</span>${v.ManualStop?'<span class="pill warn">manually stopped</span>':''}</div>
     <span><button ${v.Loaded||v.Starting?'disabled':''} onclick="act('start','${esc(id)}')">Start</button>
     <button class="stop" ${!v.Loaded?'disabled':''} onclick="act('stop','${esc(id)}')">Stop</button>
-    <button ${!v.Loaded?'disabled':''} onclick="act('restart','${esc(id)}')">Restart</button></span></div>`).join('')||'<span class="muted">none</span>';
+    <button ${!v.Loaded?'disabled':''} onclick="act('restart','${esc(id)}')">Restart</button></span></div>`).join('')||'<span class="muted">none</span>');
    const res=Object.entries(s.reservations||{});
-   $('modebar').innerHTML=`<div><span class="big">${s.gaming?'🎮 Gaming mode':'💼 Work mode'}</span> <span class="muted">${s.gaming?'4090 drained & excluded from routing':'all machines routable'}${res.length?` · reservations: ${res.map(([k,v])=>esc(k)+' → '+esc(v)).join(', ')}`:''}</span></div>
-   <span><button ${s.gaming?'disabled':''} onclick="act('gaming')">🎮 Gaming mode</button><button ${!s.gaming?'disabled':''} onclick="act('work')">💼 Work mode</button></span>`;
+   setHTML('modebar',`<div><span class="big">${s.gaming?'🎮 Gaming mode':'💼 Work mode'}</span> <span class="muted">${s.gaming?'4090 drained & excluded from routing':'all machines routable'}${res.length?` · reservations: ${res.map(([k,v])=>esc(k)+' → '+esc(v)).join(', ')}`:''}</span></div>
+   <span><button ${s.gaming?'disabled':''} onclick="act('gaming')">🎮 Gaming mode</button><button ${!s.gaming?'disabled':''} onclick="act('work')">💼 Work mode</button></span>`);
   const st=JSON.parse(await j('/admin/stats?since='+encodeURIComponent($('sinceSel').value)));
-  $('kpis').innerHTML=[['Requests',num(st.total)],['Errors',num(st.errors)],['Prompt tokens',fmtTok(st.prompt_tokens)],['Completion tokens',fmtTok(st.completion_tokens)],['Avg duration',fmtMs(st.avg_duration_ms)],['Avg TTFT',fmtMs(st.avg_ttfb_ms)]].map(([l,v])=>`<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join('');
-  $('stats').innerHTML=st.by_app_model?.length?`<table class="stats"><thead><tr><th>App</th><th>Model</th><th class="num">Req</th><th class="num">In</th><th class="num">Out</th><th class="num">Cost €</th></tr></thead><tbody>${st.by_app_model.map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td class="num">${r.Requests}</td><td class="num">${num(r.Prompt)}</td><td class="num">${num(r.Completion)}</td><td class="num">${Number(r.Cost).toFixed(4)}</td></tr>`).join('')}</tbody></table>`:'<span class="muted">No requests yet.</span>';
+  setHTML('kpis',[['Requests',num(st.total)],['Errors',num(st.errors)],['Prompt tokens',fmtTok(st.prompt_tokens)],['Completion tokens',fmtTok(st.completion_tokens)],['Avg duration',fmtMs(st.avg_duration_ms)],['Avg TTFT',fmtMs(st.avg_ttfb_ms)]].map(([l,v])=>`<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join(''));
+  setHTML('stats',st.by_app_model?.length?`<table class="stats"><thead><tr><th>App</th><th>Model</th><th class="num">Req</th><th class="num">In</th><th class="num">Out</th><th class="num">Cost €</th></tr></thead><tbody>${st.by_app_model.map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td class="num">${r.Requests}</td><td class="num">${num(r.Prompt)}</td><td class="num">${num(r.Completion)}</td><td class="num">${Number(r.Cost).toFixed(4)}</td></tr>`).join('')}</tbody></table>`:'<span class="muted">No requests yet.</span>');
   const rec=JSON.parse(await j('/admin/recent'));
-  $('recent').innerHTML=rec?.length?`<table><tr><th>App</th><th>Model</th><th>Backend</th><th>Status</th><th class="num">Tokens in/out</th><th class="num">Duration</th><th>Decision</th></tr>${rec.slice(0,20).map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td>${esc(r.Backend)}</td><td><span class="pill ${r.Status<400?'ok':'bad'}">${r.Status}</span></td><td class="num" title="${num(r.PromptTokens)} / ${num(r.CompletionTokens)}">${fmtTok(r.PromptTokens)} / ${fmtTok(r.CompletionTokens)}</td><td class="num" title="${num(r.DurationMs)} ms">${fmtMs(r.DurationMs)}</td><td>${esc(r.Decision)}</td></tr>`).join('')}</table>`:'<span class="muted">No requests yet.</span>';
+  setHTML('recent',rec?.length?`<table><tr><th>App</th><th>Model</th><th>Backend</th><th>Status</th><th class="num">Tokens in/out</th><th class="num">Duration</th><th>Decision</th></tr>${rec.slice(0,20).map(r=>`<tr><td>${esc(r.App)}</td><td>${esc(r.Model)}</td><td>${esc(r.Backend)}</td><td><span class="pill ${r.Status<400?'ok':'bad'}">${r.Status}</span></td><td class="num" title="${num(r.PromptTokens)} / ${num(r.CompletionTokens)}">${fmtTok(r.PromptTokens)} / ${fmtTok(r.CompletionTokens)}</td><td class="num" title="${num(r.DurationMs)} ms">${fmtMs(r.DurationMs)}</td><td>${esc(r.Decision)}</td></tr>`).join('')}</table>`:'<span class="muted">No requests yet.</span>');
   const keys=JSON.parse(await j('/admin/keys'));
-  $('keys').innerHTML=keys?.length?`<table><tr><th>Name</th><th>Policy</th><th>Models</th><th></th></tr>${keys.map(k=>`<tr><td>${esc(k.name)}</td><td>${esc(k.policy||'—')}</td><td>${(k.models||[]).map(esc).join(', ')||'<span class="muted">all</span>'}</td><td><button class="ghost" onclick="keyAct('rot','${esc(k.name)}',this)">🔑 Rotate</button> <button class="stop" onclick="keyAct('del','${esc(k.name)}',this)">Delete</button></td></tr>`).join('')}</table>`:'<span class="muted">No keys configured.</span>';
+  setHTML('keys',keys?.length?`<table><tr><th>Name</th><th>Policy</th><th>Models</th><th></th></tr>${keys.map(k=>`<tr><td>${esc(k.name)}</td><td>${esc(k.policy||'—')}</td><td>${(k.models||[]).map(esc).join(', ')||'<span class="muted">all</span>'}</td><td><button class="ghost" onclick="keyAct('rot','${esc(k.name)}',this)">🔑 Rotate</button> <button class="stop" onclick="keyAct('del','${esc(k.name)}',this)">Delete</button></td></tr>`).join('')}</table>`:'<span class="muted">No keys configured.</span>');
   $('updated').textContent='updated '+new Date().toLocaleTimeString();clearErr();
  }catch(e){if(e.message.startsWith('401')){logout();}else showErr(e);}
 }
