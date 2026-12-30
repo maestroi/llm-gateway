@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -130,7 +131,10 @@ func Load(path string) (*Config, error) {
 	}
 	for _, b := range c.Backends {
 		if m := c.Machine(b.Machine); m != nil && m.AgentURL != "" && b.Unit == "" && b.AgentAction == "" {
-			return nil, fmt.Errorf("backend %s: agent_url set but neither unit nor agent_action given", b.ID)
+			// Warn, don't refuse to start: a bad backend must not take the
+			// whole gateway down (it did, 2026-12-30). stopLocked errors
+			// clearly if a switch ever touches it.
+			log.Printf("config: backend %s: agent_url set but neither unit nor agent_action given", b.ID)
 		}
 	}
 	return &c, nil
