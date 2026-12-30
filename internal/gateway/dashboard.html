@@ -127,10 +127,10 @@ async function refresh(){
    const _agentsChanged=setHTML('agents',Object.entries(s.agents||{}).map(([id,a])=>{
    const g=a.gpu||{};const has=g.source&&g.source!=='unavailable';const util=Number(g.util??-1);
    const state=a.no_agent?'<span class="pill">no agent</span>':a.online?(util>=50?'<span class="pill busy">🔥 busy</span>':'<span class="pill ok">● online</span>'):'<span class="pill bad">● offline</span>';
-   const gpu=has?`<div style="margin-top:10px"><div style="display:flex;gap:10px;align-items:center"><b style="font-size:13px">${esc(g.name||'GPU')}</b><span class="meter"><i style="width:${pct(g.mem_used_mb,g.mem_total_mb)}%"></i></span><span class="muted" style="font-size:12px">${fmtMem(g.mem_used_mb)} / ${fmtMem(g.mem_total_mb)}</span></div>
-     <div class="kv"><div><b>${esc(g.util??'?')}%</b><span>util</span></div><div><b>${esc(g.temp_c??'?')}°C</b><span>temp</span></div><div><b>${esc(g.watts??'?')} W</b><span>power</span></div></div>
-     <span class="muted" style="font-size:12px">via ${esc(g.source)}${a.last_seen?` · last seen ${fmtAgo(a.last_seen)}`:''}</span></div>`
-    :'<p class="muted" style="margin:10px 0 0">GPU telemetry unavailable</p>';
+    const gpu=has?`<div style="margin-top:10px"><div style="display:flex;gap:10px;align-items:center"><b style="font-size:13px">${esc(g.name||'GPU')}</b><span class="meter"><i data-gpu-meter="${esc(id)}"></i></span><span class="muted" style="font-size:12px" data-gpu-mem="${esc(id)}"></span></div>
+      <div class="kv"><div><b data-gpu-util="${esc(id)}"></b><span>util</span></div><div><b data-gpu-temp="${esc(id)}"></b><span>temp</span></div><div><b data-gpu-watts="${esc(id)}"></b><span>power</span></div></div>
+      <span class="muted" style="font-size:12px">via ${esc(g.source)} <span data-gpu-seen="${esc(id)}"></span></span></div>`
+     :'<p class="muted" style="margin:10px 0 0">GPU telemetry unavailable</p>';
     const mach=(s.machines||[]).find(m=>m.id===id);
     let fb='';
     if(mach?.idle_fallback){
@@ -148,6 +148,12 @@ async function refresh(){
     }
    return `<div class="agent"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between"><span><b>${esc(id)}</b> <span class="muted">${esc(machName[id]||'')}</span></span>${state}</div>${gpu}${fb}<div data-gpu-history="${esc(id)}"></div></div>`}).join('')||'<span class="muted">none</span>');
    if(_agentsChanged) loadGpuHistory();
+    Object.entries(s.agents||{}).forEach(([id,a])=>{const g=a.gpu||{};if(!g.source||g.source==='unavailable')return;
+     const set=(sel,txt)=>{const el=document.querySelector(sel);if(el)el.textContent=txt;};
+     set(`[data-gpu-util="${id}"]`,(g.util??'?')+'%');set(`[data-gpu-temp="${id}"]`,(g.temp_c??'?')+'°C');set(`[data-gpu-watts="${id}"]`,(g.watts??'?')+' W');
+     set(`[data-gpu-mem="${id}"]`,fmtMem(g.mem_used_mb)+' / '+fmtMem(g.mem_total_mb));
+     set(`[data-gpu-seen="${id}"]`,a.last_seen?'· last seen '+fmtAgo(a.last_seen):'');
+     const m=document.querySelector(`[data-gpu-meter="${id}"]`);if(m)m.style.width=pct(g.mem_used_mb,g.mem_total_mb)+'%';});
    setHTML('backends',Object.entries(s.backends||{}).map(([id,v])=>`<div class="row">
     <div><b>${esc(id)}</b>${v.Model?` <span class="muted">${esc(v.Model)}</span>`:''}<br>${busyPill(v.Active,v.Queued,v.Starting)}
     ${v.Starting&&v.StartingSince?`<span class="pill warn" title="Loading since ${esc(v.StartingSince)}">⏳ loading… <span class="load-elapsed" data-starting-since="${esc(v.StartingSince)}">0 s</span></span>`:''}
