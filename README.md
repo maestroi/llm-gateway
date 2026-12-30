@@ -59,9 +59,18 @@ connection-refused, session affinity (via `x-session-affinity`), and
 
 ```sh
 OPENLOOP_MODEL_URL=http://127.0.0.1:8100/v1
-OPENLOOP_LADDER=gateway/glimmer,gateway/qwen4
+OPENLOOP_LADDER=gateway/glimmer
 LLM_GATEWAY_OPENLOOP_KEY=<the openloop key>
 ```
+
+One logical name is enough: `gateway/glimmer` spans both the 4090 and the
+XTX, and the gateway picks the least-active loaded backend (auto-loading one
+if none is up) while session affinity keeps a conversation on one GPU. A
+second ladder rung only helps if you want a *different* model, not a second
+GPU — the gateway already fails over between GPUs for the same model. Pin a
+GPU explicitly with `gateway/4090:glimmer` or `gateway/xtx:glimmer` when you
+need it. Backends need `"auto_load": true` in the live config (set in
+`config.example.json`) or the gateway returns 503 instead of starting one.
 
 To keep the 4090 for OpenLoop alone while it runs (other keys get 503 there):
 

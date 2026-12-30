@@ -40,7 +40,8 @@
       "context": 262144,
       "max_active": 1,
       "queue_depth": 4,
-      "idle_unload_seconds": 900
+      "idle_unload_seconds": 900,
+      "auto_load": true
     },
     {
       "id": "qwen4-4090",
@@ -50,7 +51,8 @@
       "port": 8002,
       "context": 262144,
       "max_active": 1,
-      "queue_depth": 4
+      "queue_depth": 4,
+      "auto_load": true
     },
     {
       "id": "caveling-4090",
@@ -60,7 +62,8 @@
       "port": 8002,
       "context": 131072,
       "max_active": 1,
-      "queue_depth": 4
+      "queue_depth": 4,
+      "auto_load": true
     },
     {
       "id": "players-4090",
@@ -80,7 +83,8 @@
       "port": 8002,
       "context": 262144,
       "max_active": 1,
-      "queue_depth": 4
+      "queue_depth": 4,
+      "auto_load": true
     },
     {
       "id": "qwen4-xtx",
@@ -90,7 +94,8 @@
       "port": 8002,
       "context": 262144,
       "max_active": 1,
-      "queue_depth": 4
+      "queue_depth": 4,
+      "auto_load": true
     },
     {
       "id": "qwen3.5-9b-xtx",
@@ -100,7 +105,8 @@
       "port": 8002,
       "context": 393216,
       "max_active": 48,
-      "queue_depth": 16
+      "queue_depth": 16,
+      "auto_load": true
     }
   ],
   "models": [
