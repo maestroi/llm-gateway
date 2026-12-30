@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"sync/atomic"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
@@ -63,7 +64,12 @@ type Server struct {
 		tokensIn, tokensOut int64
 	}
 	metricsMu sync.Mutex
+	shuttingDown atomic.Bool
 }
+
+// Shutdown marks the server as draining: background lifecycle work
+// (idle unload) stops, while in-flight requests finish normally.
+func (s *Server) Shutdown() { s.shuttingDown.Store(true) }
 
 func New(cfg *config.Config, st *store.Store) *Server {
 	s := &Server{cfg: cfg, store: st, states: map[string]*BackendState{}, sems: map[string]chan struct{}{}, affinity: map[string]string{}, reservations: map[string]string{}, machineLocks: map[string]*sync.Mutex{}, agents: map[string]*AgentInfo{}, rate: map[string]*rateBucket{}, prevVerified: map[string]bool{}, prevAgentOK: map[string]bool{}, startTimeout: 3 * time.Minute, stopTimeout: 30 * time.Second}
@@ -117,6 +123,7 @@ func (s *Server) Reload() error {
 // and only after actual gateway use (LastUsed set) — big models take ~15s+ to
 // load, so this must be a long grace period, not a hair trigger.
 func (s *Server) IdleUnload() {
+	if s.shuttingDown.Load() { return } // don't stop backends mid-drain
 	now := time.Now()
 	for _, b := range s.cfg.Backends {
 		if b.IdleUnloadS <= 0 { continue }
