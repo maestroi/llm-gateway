@@ -105,7 +105,7 @@ function clearErr(){if(!stickyErr)$('err').style.display='none';$('live').classN
 // Only touch the DOM when the rendered HTML actually changed — rebuilding
 // every 5s resets scroll positions and flashes the whole page.
 const _cache={};let _histTick=0;
-function setHTML(id,html){const el=$(id);if(_cache[id]===html)return;_cache[id]=html;const st=el.scrollTop;el.innerHTML=html;el.scrollTop=st;}
+function setHTML(id,html){const el=$(id);if(_cache[id]===html)return false;_cache[id]=html;const st=el.scrollTop;el.innerHTML=html;el.scrollTop=st;return true;}
 async function refresh(){
  if(!tok){showLogin();return;}
  try{
@@ -116,7 +116,7 @@ async function refresh(){
    const totalActive=bb.reduce((n,v)=>n+(v.Active||0),0);
    $('busy').className='pill '+(busyBackends?'busy':'idle');
    $('busy').textContent=busyBackends?`🔥 ${busyBackends} busy · ${totalActive} active`:'😴 all idle';
-   setHTML('agents',Object.entries(s.agents||{}).map(([id,a])=>{
+   const _agentsChanged=setHTML('agents',Object.entries(s.agents||{}).map(([id,a])=>{
    const g=a.gpu||{};const has=g.source&&g.source!=='unavailable';const util=Number(g.util??-1);
    const state=a.no_agent?'<span class="pill">no agent</span>':a.online?(util>=50?'<span class="pill busy">🔥 busy</span>':'<span class="pill ok">● online</span>'):'<span class="pill bad">● offline</span>';
    const gpu=has?`<div style="margin-top:10px"><div style="display:flex;gap:10px;align-items:center"><b style="font-size:13px">${esc(g.name||'GPU')}</b><span class="meter"><i style="width:${pct(g.mem_used_mb,g.mem_total_mb)}%"></i></span><span class="muted" style="font-size:12px">${fmtMem(g.mem_used_mb)} / ${fmtMem(g.mem_total_mb)}</span></div>
@@ -124,7 +124,7 @@ async function refresh(){
      <span class="muted" style="font-size:12px">via ${esc(g.source)}${a.last_seen?` · last seen ${fmtAgo(a.last_seen)}`:''}</span></div>`
     :'<p class="muted" style="margin:10px 0 0">GPU telemetry unavailable</p>';
    return `<div class="agent"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between"><span><b>${esc(id)}</b> <span class="muted">${esc(machName[id]||'')}</span></span>${state}</div>${gpu}<div data-gpu-history="${esc(id)}"></div></div>`}).join('')||'<span class="muted">none</span>');
-   if(++_histTick%6===0) loadGpuHistory();
+   if(_agentsChanged) loadGpuHistory();
    setHTML('backends',Object.entries(s.backends||{}).map(([id,v])=>`<div class="row">
     <div><b>${esc(id)}</b><br>${busyPill(v.Active,v.Queued,v.Starting)}
     <span class="pill ${v.Loaded?'ok':'warn'}">${v.Loaded?'loaded':'not loaded'}</span>
