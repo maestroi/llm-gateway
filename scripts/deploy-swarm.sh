@@ -27,9 +27,14 @@ healthy() {
 
 for i in $(seq 1 12); do
   if healthy; then
-    echo "healthy"
-    ssh "$MANAGER" "docker service ls --format '{{.Name}} {{.Image}} {{.Replicas}}' | grep llm-gateway"
-    exit 0
+    # Health alone can pass against the previous task if the new image
+    # failed to pull (e.g. SHA with no CI build). Require the SHA tag.
+    if ssh "$MANAGER" "docker service inspect llm-gateway_gateway --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}'" | grep -q "$SHA"; then
+      echo "healthy on $SHA"
+      ssh "$MANAGER" "docker service ls --format '{{.Name}} {{.Image}} {{.Replicas}}' | grep llm-gateway"
+      exit 0
+    fi
+    echo "healthy but not on $SHA yet ($i/12)..."
   fi
   echo "waiting for health ($i/12)..."
   sleep 5
