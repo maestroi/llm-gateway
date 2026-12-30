@@ -128,6 +128,11 @@ func Load(path string) (*Config, error) {
 	for i := range c.Keys {
 		if c.Keys[i].Key != "" { c.Keys[i].Hash = HashKey(c.Keys[i].Key) }
 	}
+	for _, b := range c.Backends {
+		if m := c.Machine(b.Machine); m != nil && m.AgentURL != "" && b.Unit == "" && b.AgentAction == "" {
+			return nil, fmt.Errorf("backend %s: agent_url set but neither unit nor agent_action given", b.ID)
+		}
+	}
 	return &c, nil
 }
 

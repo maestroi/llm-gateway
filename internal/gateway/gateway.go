@@ -356,6 +356,7 @@ func (s *Server) stopLocked(b *config.Backend, manual bool) error {
 	if s.states[b.ID].Active > 0 { s.mu.Unlock(); return fmt.Errorf("backend %s has %d active requests", b.ID, s.states[b.ID].Active) }
 	s.mu.Unlock()
 	// XTX backends: xtx-model has no stop; use the agent's xtx-stop action.
+	if b.AgentAction == "" && b.Unit == "" { return fmt.Errorf("backend %s has neither unit nor agent_action", b.ID) }
 	action, target := "stop", b.Unit
 	if b.AgentAction != "" { action, target = "xtx-stop", "" }
 	if m := s.cfg.Machine(b.Machine); m != nil && m.AgentURL != "" {
