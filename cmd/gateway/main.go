@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,9 +18,19 @@ import (
 
 func main() {
 	cfgPath := flag.String("config", "config.json", "config file")
+	healthcheck := flag.Bool("healthcheck", false, "probe /health on the inference addr from -config and exit 0/1")
 	flag.Parse()
 	cfg, err := config.Load(*cfgPath)
 	if err != nil { log.Fatal(err) }
+	if *healthcheck {
+		addr := cfg.InferenceAddr
+		if strings.HasPrefix(addr, "0.0.0.0:") { addr = "127.0.0.1:" + strings.TrimPrefix(addr, "0.0.0.0:") }
+		client := &http.Client{Timeout: 5 * time.Second}
+		resp, err := client.Get("http://" + addr + "/health")
+		if err != nil || resp.StatusCode != 200 { os.Exit(1) }
+		resp.Body.Close()
+		return
+	}
 	st, err := store.Open(cfg.DBPath)
 	if err != nil { log.Fatal(err) }
 	srv := gateway.New(cfg, st)

@@ -1,0 +1,30 @@
+#!/bin/sh
+# Deploy the gateway to Swarm and verify it actually came up healthy.
+# Usage: scripts/deploy-swarm.sh [SHA]   (default: HEAD)
+# Requires: gh (CI image already published for SHA), ssh to the manager.
+set -eu
+SHA="${1:-$(git rev-parse HEAD)}"
+MANAGER="${MANAGER:-root@192.168.50.151}"
+NODE="${NODE:-vm-swarm-worker-02}"
+HEALTH_URL="${HEALTH_URL:-https://llm.labstack.cc/health}"
+
+PREV=$(ssh "$MANAGER" "docker service inspect llm-gateway_gateway --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}'")
+echo "deploying $SHA (previous: $PREV)"
+
+scp docker-stack.yml "$MANAGER:/tmp/docker-stack.yml"
+ssh "$MANAGER" "IMAGE_TAG=$SHA NODE=$NODE docker stack deploy --with-registry-auth -c /tmp/docker-stack.yml llm-gateway"
+ssh "$MANAGER" "docker service update --stop-grace-period 60s llm-gateway_gateway"
+
+for i in $(seq 1 12); do
+  if curl -fsS -m 5 "$HEALTH_URL" >/dev/null 2>&1; then
+    echo "healthy: $HEALTH_URL"
+    ssh "$MANAGER" "docker service ls --format '{{.Name}} {{.Image}} {{.Replicas}}' | grep llm-gateway"
+    exit 0
+  fi
+  echo "waiting for health ($i/12)..."
+  sleep 5
+done
+
+echo "ERROR: gateway not healthy after deploy; rolling back to $PREV" >&2
+ssh "$MANAGER" "docker service update --with-registry-auth --image $PREV llm-gateway_gateway" || true
+exit 1
