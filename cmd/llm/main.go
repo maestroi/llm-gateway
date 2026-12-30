@@ -32,8 +32,26 @@ func call(method, path string, body any) (string, error) {
 	return string(data), nil
 }
 
+// defaultToken reads admin_token from the gateway config when no token was
+// given via -token / LLM_GATEWAY_TOKEN, so `llm-gateway status` just works.
+func defaultToken() string {
+	paths := []string{}
+	if p := os.Getenv("LLM_GATEWAY_CONFIG"); p != "" { paths = append(paths, p) }
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, home+"/.config/llm-gateway/gateway.json", home+"/.config/llm-gateway/config.json")
+	}
+	paths = append(paths, "config.json")
+	for _, p := range paths {
+		b, err := os.ReadFile(p); if err != nil { continue }
+		var c struct{ AdminToken string `json:"admin_token"` }
+		if json.Unmarshal(b, &c) == nil && c.AdminToken != "" { return c.AdminToken }
+	}
+	return ""
+}
+
 func main() {
 	flag.Parse()
+	if *token == "" { *token = defaultToken() }
 	args := flag.Args()
 	if len(args) == 0 { usage(); os.Exit(2) }
 	var err error

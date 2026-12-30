@@ -144,7 +144,7 @@ func TestGamingExcludesDrainsAndWorkRestores(t *testing.T) {
 	be4090.set(true, "glimmer15"); s.ProbeAll()
 	if err := s.GamingMode(t.Context()); err != nil { t.Fatal(err) }
 	if s.State("glimmer-4090").Verified { t.Fatal("4090 still verified in gaming mode") }
-	if _, _, err := s.pickBackend("glimmer", "", "", 0, nil); err == nil { t.Fatal("gaming machine must be excluded from routing") }
+	if _, _, err := s.pickBackend("glimmer", "", "", 0, nil, ""); err == nil { t.Fatal("gaming machine must be excluded from routing") }
 	if err := s.StartBackend(t.Context(), s.cfg.Backend("glimmer-4090")); err == nil { t.Fatal("autoload/start must be blocked in gaming mode") }
 	if err := s.WorkMode(t.Context()); err != nil { t.Fatal(err) }
 	if !s.State("glimmer-4090").Verified { t.Fatal("work mode did not restore previous model") }
@@ -156,8 +156,8 @@ func TestGamingExcludesDrainsAndWorkRestores(t *testing.T) {
 func TestHardPinNoFallback(t *testing.T) {
 	s, _, beXTX, _, _ := newRegEnv(t)
 	beXTX.set(true, "glimmer15"); s.ProbeAll()
-	if _, _, err := s.pickBackend("glimmer", "4090", "", 0, nil); err == nil { t.Fatal("pin to unloaded 4090 must fail, not fall back to xtx") }
-	b, _, err := s.pickBackend("glimmer", "xtx", "", 0, nil)
+	if _, _, err := s.pickBackend("glimmer", "4090", "", 0, nil, ""); err == nil { t.Fatal("pin to unloaded 4090 must fail, not fall back to xtx") }
+	b, _, err := s.pickBackend("glimmer", "xtx", "", 0, nil, "")
 	if err != nil || b.ID != "glimmer-xtx" { t.Fatalf("pin xtx: %v %v", b, err) }
 }
 
@@ -251,7 +251,7 @@ func TestConcurrentAccessRace(t *testing.T) {
 	be4090.set(true, "glimmer15"); beXTX.set(true, "glimmer15")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
-		wg.Add(1); go func() { defer wg.Done(); for j := 0; j < 20; j++ { s.ProbeAll(); _, _, _ = s.pickBackend("glimmer", "", "", 0, nil); _ = s.State("glimmer-4090") } }()
+		wg.Add(1); go func() { defer wg.Done(); for j := 0; j < 20; j++ { s.ProbeAll(); _, _, _ = s.pickBackend("glimmer", "", "", 0, nil, ""); _ = s.State("glimmer-4090") } }()
 		wg.Add(1); go func() { defer wg.Done(); for j := 0; j < 20; j++ { s.mu.Lock(); s.reservations["xtx"] = "x"; delete(s.reservations, "xtx"); s.mu.Unlock() } }()
 	}
 	wg.Wait()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -76,6 +78,20 @@ func New(cfg *config.Config, st *store.Store) *Server {
 }
 
 func (s *Server) SetConfigPath(p string) { s.cfgPath = p }
+
+// persistKeys writes only the "keys" array back to the config file, leaving
+// every other byte (incl. agent tokens, which Machine.MarshalJSON strips)
+// untouched. Caller must hold s.mu. No-op when no config path is set (tests).
+func (s *Server) persistKeys() error {
+	if s.cfgPath == "" { return nil }
+	data, err := os.ReadFile(s.cfgPath); if err != nil { return err }
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil { return err }
+	keys, err := json.Marshal(s.cfg.Keys); if err != nil { return err }
+	raw["keys"] = keys
+	out, err := json.MarshalIndent(raw, "", "  "); if err != nil { return err }
+	return os.WriteFile(s.cfgPath, append(out, '\n'), 0o600)
+}
 
 // Reload re-reads the config file, preserving live backend state for backends
 // that still exist. Returns an error and leaves the old config in place on failure.
@@ -358,18 +374,19 @@ func (s *Server) stopLocked(b *config.Backend, manual bool) error {
 }
 
 // eligibleLocked checks routing eligibility. Caller holds s.mu.
-func (s *Server) eligibleLocked(b *config.Backend, pin, session string, wantCtx int) bool {
+func (s *Server) eligibleLocked(b *config.Backend, pin, session string, wantCtx int, app string) bool {
 	st := s.states[b.ID]
 	if !st.Loaded || !st.Verified || st.ManualStop { return false }
 	if pin != "" && b.Machine != pin { return false } // hard constraint
 	if s.gaming && b.Machine == s.cfg.GamingMachine { return false }
 	if m := s.cfg.Machine(b.Machine); m != nil && m.Maintenance { return false }
-	if _, res := s.reservations[b.Machine]; res { return false }
+	// Reserved machines route only to the holder app (matched by key name).
+	if holder, res := s.reservations[b.Machine]; res && holder != app { return false }
 	if wantCtx > 0 && b.Context > 0 && b.Context < wantCtx { return false }
 	return true
 }
 
-func (s *Server) pickBackend(logical, pin, session string, wantCtx int, exclude map[string]bool) (*config.Backend, string, error) {
+func (s *Server) pickBackend(logical, pin, session string, wantCtx int, exclude map[string]bool, app string) (*config.Backend, string, error) {
 	lm := s.cfg.Logical(logical)
 	if lm == nil { // the name of a backend's own model, as /v1/models lists it: only backends that serve exactly that
 		lm = &config.LogicalModel{Name: logical}
@@ -382,7 +399,7 @@ func (s *Server) pickBackend(logical, pin, session string, wantCtx int, exclude 
 	for _, id := range lm.Backends {
 		if exclude[id] { continue }
 		b := s.cfg.Backend(id); if b == nil { continue }
-		if !s.eligibleLocked(b, pin, session, wantCtx) { continue }
+		if !s.eligibleLocked(b, pin, session, wantCtx, app) { continue }
 		score := 0
 		if session != "" && s.affinity[session] == id { score += 50 }
 		score -= s.states[id].Active * 10
@@ -394,6 +411,34 @@ func (s *Server) pickBackend(logical, pin, session string, wantCtx int, exclude 
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
 	return cands[0].b, fmt.Sprintf("loaded+verified, score=%d, active=%d", cands[0].score, s.states[cands[0].b.ID].Active), nil
+}
+
+// deriveSession returns a stable key for a conversation: the `user` field if
+// present, else a hash of the first user message (unchanged as history grows).
+// Empty when there is no user message to key on.
+func deriveSession(req map[string]json.RawMessage) string {
+	if raw, ok := req["user"]; ok {
+		var u string
+		if json.Unmarshal(raw, &u) == nil && u != "" { return "user:" + u }
+	}
+	var msgs []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(req["messages"], &msgs) != nil { return "" }
+	for _, m := range msgs {
+		if m.Role != "user" { continue }
+		var text string
+		if json.Unmarshal(m.Content, &text) == nil { text = strings.TrimSpace(text) } else {
+			var parts []struct{ Text string `json:"text"` }
+			if json.Unmarshal(m.Content, &parts) == nil {
+				for _, p := range parts { text += p.Text }
+			}
+		}
+		if text == "" { continue }
+		return fmt.Sprintf("conv:%x", sha256.Sum256([]byte(text)))
+	}
+	return ""
 }
 
 type routingPrefs struct {
@@ -426,6 +471,12 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 	if i := strings.Index(model, ":"); i > 0 && !strings.Contains(model, "/") {
 		prefs.GPU, model = model[:i], model[i+1:]
 	}
+	// Dynamic routing: clients that send no session id (e.g. OpenCode) get
+	// one derived from the conversation, so the first request picks the
+	// least-active backend and later turns stick to it (prompt cache).
+	if prefs.Session == "" && prefs.GPU == "" {
+		prefs.Session = deriveSession(req)
+	}
 	if !key.Allows(model) { http.Error(w, `{"error":{"message":"this key may not use that model"}}`, http.StatusForbidden); return }
 	var logical string
 	if s.cfg.Logical(model) != nil { logical = model } else {
@@ -440,7 +491,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 	// candidates) if eligibility changed while waiting.
 	for attempt := 0; attempt < len(s.cfg.Backends)+1; attempt++ {
 		var err error
-		b, decision, err = s.pickBackend(logical, prefs.GPU, prefs.Session, prefs.Context, exclude)
+		b, decision, err = s.pickBackend(logical, prefs.GPU, prefs.Session, prefs.Context, exclude, app)
 		if err != nil {
 			if lm := s.cfg.Logical(logical); lm != nil {
 				for _, id := range lm.Backends {
@@ -449,7 +500,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 						if e := s.StartBackend(r.Context(), bb); e == nil { break }
 					}
 				}
-				b, decision, err = s.pickBackend(logical, prefs.GPU, prefs.Session, prefs.Context, exclude)
+				b, decision, err = s.pickBackend(logical, prefs.GPU, prefs.Session, prefs.Context, exclude, app)
 			}
 			if err != nil { http.Error(w, fmt.Sprintf(`{"error":{"message":%q}}`, err.Error()), 503); return }
 		}
@@ -471,7 +522,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":{"message":"queue timeout"}}`, 503); return
 		}
 		// Revalidate eligibility after acquiring the slot.
-		s.mu.Lock(); ok := s.eligibleLocked(b, prefs.GPU, prefs.Session, prefs.Context); s.mu.Unlock()
+		s.mu.Lock(); ok := s.eligibleLocked(b, prefs.GPU, prefs.Session, prefs.Context, app); s.mu.Unlock()
 		if !ok { <-s.sems[b.ID]; exclude[b.ID] = true; continue }
 		break
 	}
@@ -573,7 +624,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock(); defer s.mu.Unlock()
 	ready := func(ok func(b *config.Backend) bool) bool {
 		for i := range s.cfg.Backends {
-			if b := &s.cfg.Backends[i]; ok(b) && s.eligibleLocked(b, "", "", 0) { return true }
+			if b := &s.cfg.Backends[i]; ok(b) && s.eligibleLocked(b, "", "", 0, "") { return true }
 		}
 		return false
 	}
@@ -769,18 +820,26 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	case rest == "keys" && r.Method == http.MethodGet:
 		s.mu.Lock(); defer s.mu.Unlock()
 		var out []map[string]any
-		for _, k := range s.cfg.Keys { out = append(out, map[string]any{"name": k.Name, "policy": k.Policy, "models": k.Models}) }
+		for _, k := range s.cfg.Keys { out = append(out, map[string]any{"name": k.Name, "policy": k.Policy, "models": k.Models, "rate_per_min": k.RatePerMin}) }
 		json.NewEncoder(w).Encode(out)
 	case rest == "keys" && r.Method == http.MethodPost:
-		var req struct{ Name, Key string; Models []string }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
-		if req.Name == "" || req.Key == "" { http.Error(w, "name+key required", 400); return }
-		s.mu.Lock(); s.cfg.Keys = append(s.cfg.Keys, config.APIKey{Name: req.Name, Key: req.Key, Hash: config.HashKey(req.Key), Models: req.Models}); s.mu.Unlock()
-		w.Write([]byte(`{"ok":true}`))
+		var req struct{ Name, Key, Policy string; Models []string; RatePerMin int }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
+		if req.Name == "" { http.Error(w, "name required", 400); return }
+		if req.Key == "" { req.Key = "gw-" + randomHex(24) } // server-generated; shown once below
+		s.mu.Lock()
+		for _, k := range s.cfg.Keys { if k.Name == req.Name { s.mu.Unlock(); http.Error(w, "key name already exists", 409); return } }
+		for _, m := range req.Models { if s.cfg.Logical(m) == nil { s.mu.Unlock(); http.Error(w, "unknown model: "+m, 400); return } }
+		s.cfg.Keys = append(s.cfg.Keys, config.APIKey{Name: req.Name, Key: req.Key, Hash: config.HashKey(req.Key), Policy: req.Policy, Models: req.Models, RatePerMin: req.RatePerMin})
+		if err := s.persistKeys(); err != nil { log.Printf("persist keys: %v (kept in memory)", err) }
+		s.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]string{"name": req.Name, "key": req.Key})
 	case rest == "keys" && r.Method == http.MethodDelete:
 		name := r.URL.Query().Get("name")
 		s.mu.Lock(); kept := s.cfg.Keys[:0]
 		for _, k := range s.cfg.Keys { if k.Name != name { kept = append(kept, k) } }
-		found := len(kept) != len(s.cfg.Keys); s.cfg.Keys = kept; s.mu.Unlock()
+		found := len(kept) != len(s.cfg.Keys); s.cfg.Keys = kept
+		if found { if err := s.persistKeys(); err != nil { log.Printf("persist keys: %v (kept in memory)", err) } }
+		s.mu.Unlock()
 		if !found { http.Error(w, "unknown key", 404); return }
 		w.Write([]byte(`{"ok":true}`))
 	case rest == "keys/rotate" && r.Method == http.MethodPost:
@@ -788,6 +847,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		newKey := "gw-" + randomHex(24)
 		s.mu.Lock(); found := false
 		for i := range s.cfg.Keys { if s.cfg.Keys[i].Name == req.Name { s.cfg.Keys[i].Key, s.cfg.Keys[i].Hash = newKey, config.HashKey(newKey); found = true } }
+		if found { if err := s.persistKeys(); err != nil { log.Printf("persist keys: %v (kept in memory)", err) } }
 		s.mu.Unlock()
 		if !found { http.Error(w, "unknown key", 404); return }
 		json.NewEncoder(w).Encode(map[string]string{"name": req.Name, "key": newKey})

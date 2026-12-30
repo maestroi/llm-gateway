@@ -99,7 +99,7 @@ func TestStopBlockedWhileActiveAndReservation(t *testing.T) {
 	s.mu.Lock(); s.states["glimmer-4090"].Active = 1; s.mu.Unlock()
 	if err := s.StopBackend(s.cfg.Backend("glimmer-4090"), true); err == nil { t.Fatal("stop should be blocked while active") }
 	s.mu.Lock(); s.reservations["4090"] = "players"; s.mu.Unlock()
-	if _, _, err := s.pickBackend("glimmer", "", "", 0, nil); err == nil { t.Fatal("reserved machine should not route") }
+	if _, _, err := s.pickBackend("glimmer", "", "", 0, nil, ""); err == nil { t.Fatal("reserved machine should not route") }
 }
 
 func TestMetricsAndStats(t *testing.T) {
