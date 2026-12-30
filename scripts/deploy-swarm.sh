@@ -15,9 +15,19 @@ scp docker-stack.yml "$MANAGER:/tmp/docker-stack.yml"
 ssh "$MANAGER" "IMAGE_TAG=$SHA NODE=$NODE docker stack deploy --with-registry-auth -c /tmp/docker-stack.yml llm-gateway"
 ssh "$MANAGER" "docker service update --stop-grace-period 60s llm-gateway_gateway"
 
+# HEALTH_URL is only reachable from inside the LAN (Traefik). Fall back to
+# the container's own health status on the worker node, so a deploy run
+# from outside the LAN doesn't falsely roll back.
+WORKER_IP=$(ssh "$MANAGER" "docker node inspect $NODE --format '{{.Status.Addr}}'")
+healthy() {
+  curl -fsS -m 5 "$HEALTH_URL" >/dev/null 2>&1 && return 0
+  ssh -o BatchMode=yes -o ConnectTimeout=5 "root@$WORKER_IP" \
+    'docker inspect --format "{{.State.Health.Status}}" $(docker ps -q -f name=llm-gateway_gateway | head -1)' 2>/dev/null | grep -qx healthy
+}
+
 for i in $(seq 1 12); do
-  if curl -fsS -m 5 "$HEALTH_URL" >/dev/null 2>&1; then
-    echo "healthy: $HEALTH_URL"
+  if healthy; then
+    echo "healthy"
     ssh "$MANAGER" "docker service ls --format '{{.Name}} {{.Image}} {{.Replicas}}' | grep llm-gateway"
     exit 0
   fi
