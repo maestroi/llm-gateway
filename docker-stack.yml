@@ -1,20 +1,20 @@
-# The config holds the keys, so it is a swarm secret: docker secret create llm_gateway_config_v5 config.json
+# The config holds the keys, so it is a swarm secret: docker secret create llm_gateway_config_v6 config.json
 # Its db_path must be /var/lib/llm-gateway/gateway.db. Clients on the network `web` use http://llm-gateway:8100/v1.
 # Public routes (Traefik, network `web`): https://llm.labstack.cc/v1 (8100), https://llm-admin.labstack.cc (8101).
 version: "3.8"
 services:
   gateway:
     image: ghcr.io/maestroi/llm-gateway:${IMAGE_TAG:-latest}
-    command: ["-config", "/run/secrets/llm_gateway_config_v5"]
+    command: ["-config", "/run/secrets/llm_gateway_config_v6"]
     volumes:
       - gateway-data:/var/lib/llm-gateway
     networks:
       web:
         aliases: [llm-gateway]
     secrets:
-      - llm_gateway_config_v5
+      - llm_gateway_config_v6
     healthcheck:
-      test: ["CMD", "/gateway", "-healthcheck", "-config", "/run/secrets/llm_gateway_config_v5"]
+      test: ["CMD", "/gateway", "-healthcheck", "-config", "/run/secrets/llm_gateway_config_v6"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -58,7 +58,7 @@ networks:
   web:
     external: true
 secrets:
-  llm_gateway_config_v5:
+  llm_gateway_config_v6:
     external: true
 volumes:
   gateway-data:
