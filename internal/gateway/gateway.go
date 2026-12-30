@@ -420,7 +420,9 @@ func (s *Server) pickBackend(logical, pin, session string, wantCtx int, exclude 
 		return nil, "", fmt.Errorf("no healthy loaded backend for %q (start it first, e.g. llm start %s)", logical, logical)
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
-	return cands[0].b, fmt.Sprintf("loaded+verified, score=%d, active=%d", cands[0].score, s.states[cands[0].b.ID].Active), nil
+	reason := "only-eligible"
+	if pin != "" { reason = "pinned:" + pin } else if session != "" && s.affinity[session] == cands[0].b.ID { reason = "affinity" } else if len(cands) > 1 { reason = "least-active" }
+	return cands[0].b, fmt.Sprintf("%s, score=%d, active=%d", reason, cands[0].score, s.states[cands[0].b.ID].Active), nil
 }
 
 // deriveSession returns a stable key for a conversation: the `user` field if
@@ -501,9 +503,11 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 	exclude := map[string]bool{}
 	var b *config.Backend
 	var decision string
+	autoLoaded, repicked := false, false
 	// Pick -> queue -> acquire -> revalidate. Re-pick (excluding stale
 	// candidates) if eligibility changed while waiting.
 	for attempt := 0; attempt < len(s.cfg.Backends)+1; attempt++ {
+		if attempt > 0 { repicked = true }
 		var err error
 		b, decision, err = s.pickBackend(logical, prefs.GPU, prefs.Session, prefs.Context, exclude, app)
 		if err != nil {
@@ -511,7 +515,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 				for _, id := range lm.Backends {
 					if exclude[id] { continue }
 					if bb := s.cfg.Backend(id); bb != nil && bb.AutoLoad && (prefs.GPU == "" || bb.Machine == prefs.GPU) {
-						if e := s.StartBackend(r.Context(), bb); e == nil { break }
+						if e := s.StartBackend(r.Context(), bb); e == nil { autoLoaded = true; break }
 					}
 				}
 				b, decision, err = s.pickBackend(logical, prefs.GPU, prefs.Session, prefs.Context, exclude, app)
@@ -541,6 +545,10 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 	if b == nil { http.Error(w, `{"error":{"message":"no eligible backend"}}`, 503); return }
+	if autoLoaded { decision = "auto-loaded: " + decision }
+	if repicked { decision = "re-picked: " + decision }
+	fallback := ""
+	for id := range exclude { fallback = id; break } // backend skipped on re-pick
 	queueMs := time.Since(queueStart).Milliseconds()
 	s.mu.Lock(); s.states[b.ID].Active++; s.states[b.ID].LastUsed = time.Now(); if prefs.Session != "" { s.affinity[prefs.Session] = b.ID }; s.mu.Unlock()
 	defer func() { <-s.sems[b.ID]; s.mu.Lock(); s.states[b.ID].Active--; s.mu.Unlock() }()
@@ -560,7 +568,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	resp, err := client.Do(upReq)
 	if err != nil {
-		s.record(app, logical, b, 502, false, 0, 0, 0, time.Since(start), queueMs, decision, "")
+		s.record(app, logical, b, 502, false, 0, 0, 0, time.Since(start), queueMs, decision, fallback)
 		http.Error(w, `{"error":{"message":"upstream unavailable"}}`, 502); return
 	}
 	defer resp.Body.Close()
@@ -578,7 +586,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, tee)
 	dur := time.Since(start)
 	pt, ct := parseUsage(buf.Bytes(), stream)
-	s.record(app, logical, b, resp.StatusCode, stream, pt, ct, ttfb, dur, queueMs, decision, "")
+	s.record(app, logical, b, resp.StatusCode, stream, pt, ct, ttfb, dur, queueMs, decision, fallback)
 	if resp.StatusCode >= 400 { s.metricsMu.Lock(); s.metrics.reqErr++; s.metricsMu.Unlock() }
 }
 
