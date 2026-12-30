@@ -150,6 +150,32 @@ func TestIdleUnload(t *testing.T) {
 	if be.running { t.Fatal("idle backend should have been unloaded") }
 }
 
+func TestIdleFallback(t *testing.T) {
+	be := &fakeBackend{running: true, model: "glimmer15"}
+	ag := &fakeAgent{be: be, models: map[string]string{"glimmer": "glimmer15", "9b": "qwen3.5-9b"}}
+	agentSrv := httptest.NewServer(ag.handler()); defer agentSrv.Close()
+	cfg := &config.Config{
+		InferenceAddr: ":0", ManagementAddr: ":0", AdminToken: "admin", DBPath: t.TempDir() + "/g.db",
+		MaxBodyBytes: 1 << 20, QueueTimeoutS: 5, UpstreamTimeoutS: 10, PricePerKWh: 0.30, DrainTimeoutS: 5,
+		Machines: []config.Machine{{ID: "xtx", Kind: "amd", DirectURL: httptest.NewServer(be.handler()).URL, AgentURL: agentSrv.URL, AgentToken: "tok", IdleFallback: "9b-xtx", IdleFallbackS: 1}},
+		Backends: []config.Backend{
+			{ID: "glimmer-xtx", Machine: "xtx", Model: "glimmer15", AgentAction: "glimmer", Port: 8002, MaxActive: 1, QueueDepth: 2, AutoLoad: true},
+			{ID: "9b-xtx", Machine: "xtx", Model: "qwen3.5-9b", AgentAction: "9b", Port: 8002, MaxActive: 48, QueueDepth: 16, AutoLoad: true},
+		},
+		Models: []config.LogicalModel{{Name: "glimmer", Backends: []string{"glimmer-xtx"}}, {Name: "9b", Backends: []string{"9b-xtx"}}},
+		Keys:   []config.APIKey{{Name: "test", Key: "secret-key"}},
+	}
+	for i := range cfg.Keys { cfg.Keys[i].Hash = config.HashKey(cfg.Keys[i].Key) }
+	st, _ := store.Open(cfg.DBPath)
+	s := New(cfg, st); s.stopTimeout = 3 * time.Second
+	s.ProbeAll()
+	if !s.State("glimmer-xtx").Verified { t.Fatal("glimmer not verified") }
+	s.mu.Lock(); s.states["glimmer-xtx"].LastUsed = time.Now().Add(-time.Hour); s.mu.Unlock()
+	s.IdleFallback()
+	be.mu.Lock(); m := be.model; be.mu.Unlock()
+	if m != "qwen3.5-9b" { t.Fatalf("idle xtx should switch to village 9b, got %q", m) }
+}
+
 func TestReload(t *testing.T) {
 	s := testServer(t, mockBackend(t).URL)
 	path := filepath.Join(t.TempDir(), "config.json")

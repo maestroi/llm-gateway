@@ -34,6 +34,8 @@ type Machine struct {
 	DirectURL string `json:"direct_url,omitempty"` // if no agent: base URL of backend host
 	GPUWatts  float64 `json:"gpu_watts,omitempty"` // estimate fallback
 	Maintenance bool `json:"maintenance,omitempty"`
+	IdleFallback string `json:"idle_fallback,omitempty"` // backend id to switch to when the machine goes idle
+	IdleFallbackS int `json:"idle_fallback_seconds,omitempty"`
 }
 
 type LogicalModel struct {

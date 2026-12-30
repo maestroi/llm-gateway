@@ -38,7 +38,7 @@ func main() {
 	go func() { for { srv.ProbeAll(); time.Sleep(15 * time.Second) } }()
 	go func() { // idle unload (long grace: big models take ~15s+ to load) + daily retention prune
 		lastPrune := time.Time{}
-		for { time.Sleep(30 * time.Second); srv.IdleUnload()
+		for { time.Sleep(30 * time.Second); srv.IdleUnload(); srv.IdleFallback()
 			if time.Since(lastPrune) > 24*time.Hour { lastPrune = time.Now()
 				if n1, n2, err := st.Prune(time.Now().AddDate(0, 0, -cfg.RetentionDays)); err == nil && (n1+n2) > 0 { log.Printf("pruned %d requests, %d gpu samples", n1, n2) } }
 		}

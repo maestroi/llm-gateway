@@ -27,7 +27,9 @@
       "direct_url": "http://xtx.example.lan:8002",
       "gpu_watts": 355,
       "agent_url": "http://xtx.example.lan:8102",
-      "agent_token": "CHANGE-ME-agent-token"
+      "agent_token": "CHANGE-ME-agent-token",
+      "idle_fallback": "qwen3.5-9b-xtx",
+      "idle_fallback_seconds": 900
     }
   ],
   "backends": [
@@ -73,7 +75,8 @@
       "port": 8003,
       "context": 393216,
       "max_active": 48,
-      "queue_depth": 16
+      "queue_depth": 16,
+      "auto_load": true
     },
     {
       "id": "glimmer-xtx",

@@ -127,11 +127,40 @@ func (s *Server) IdleUnload() {
 	now := time.Now()
 	for _, b := range s.cfg.Backends {
 		if b.IdleUnloadS <= 0 { continue }
+		if m := s.cfg.Machine(b.Machine); m != nil && m.IdleFallback != "" { continue } // IdleFallback switches instead of unloading
 		st := s.State(b.ID)
 		if !st.Loaded || st.Starting || st.Active > 0 || st.Queued > 0 || st.ManualStop || st.LastUsed.IsZero() { continue }
 		if now.Sub(st.LastUsed) < time.Duration(b.IdleUnloadS)*time.Second { continue }
 		if s.gaming && b.Machine == s.cfg.GamingMachine { continue }
 		if err := s.StopBackend(&b, false); err != nil { log.Printf("idle unload %s: %v", b.ID, err) }
+	}
+}
+
+// IdleFallback switches a machine idle longer than idle_fallback_seconds to
+// its idle_fallback backend (e.g. XTX -> village 9b). Only when a non-fallback
+// backend is loaded and nothing on the machine is active/queued/starting, so
+// it never cold-starts or interrupts work. Requests for other models then
+// auto-load back via handleInference.
+func (s *Server) IdleFallback() {
+	if s.shuttingDown.Load() { return }
+	now := time.Now()
+	for _, m := range s.cfg.Machines {
+		fb := s.cfg.Backend(m.IdleFallback)
+		if fb == nil || m.IdleFallbackS <= 0 { continue }
+		var lastUsed time.Time
+		loadedOther := false
+		busy := false
+		for _, b := range s.cfg.Backends {
+			if b.Machine != m.ID { continue }
+			st := s.State(b.ID)
+			if st.Active > 0 || st.Queued > 0 || st.Starting { busy = true }
+			if st.LastUsed.After(lastUsed) { lastUsed = st.LastUsed }
+			if b.ID != fb.ID && st.Loaded { loadedOther = true }
+		}
+		fst := s.State(fb.ID)
+		if busy || fst.Loaded || fst.Starting || !loadedOther || lastUsed.IsZero() { continue }
+		if now.Sub(lastUsed) < time.Duration(m.IdleFallbackS)*time.Second { continue }
+		if err := s.StartBackend(context.Background(), fb); err != nil { log.Printf("idle fallback %s -> %s: %v", m.ID, fb.ID, err) }
 	}
 }
 
