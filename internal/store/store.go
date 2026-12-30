@@ -49,12 +49,16 @@ func (s *Store) Insert(r Request) error {
 	return err
 }
 
-func (s *Store) Stats() (map[string]any, error) {
+func (s *Store) Stats(since time.Time) (map[string]any, error) {
 	var total, errs, pt, ct int64
 	var avgDur, avgTTFB float64
-	err := s.DB.QueryRow(`SELECT COUNT(*), COALESCE(SUM(status>=400),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(AVG(duration_ms),0), COALESCE(AVG(ttfb_ms),0) FROM requests`).Scan(&total, &errs, &pt, &ct, &avgDur, &avgTTFB)
+	q := `SELECT COUNT(*), COALESCE(SUM(status>=400),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(AVG(duration_ms),0), COALESCE(AVG(ttfb_ms),0) FROM requests`
+	q2 := `SELECT app, model, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cost),0) FROM requests GROUP BY app, model ORDER BY 3 DESC LIMIT 50`
+	var args []any
+	if !since.IsZero() { q += ` WHERE created_at >= ?`; q2 = `SELECT app, model, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cost),0) FROM requests WHERE created_at >= ? GROUP BY app, model ORDER BY 3 DESC LIMIT 50`; args = append(args, since.Format(time.RFC3339Nano)) }
+	err := s.DB.QueryRow(q, args...).Scan(&total, &errs, &pt, &ct, &avgDur, &avgTTFB)
 	if err != nil { return nil, err }
-	rows, err := s.DB.Query(`SELECT app, model, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cost),0) FROM requests GROUP BY app, model ORDER BY 3 DESC LIMIT 50`)
+	rows, err := s.DB.Query(q2, args...)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	type agg struct{ App, Model string; Requests, Prompt, Completion int64; Cost float64 }
@@ -80,6 +84,32 @@ func (s *Store) Recent(n int) ([]Request, error) {
 func (s *Store) InsertGPUSample(machine string, ts time.Time, memUsed, memTotal, util, temp int, watts float64, source string) error {
 	_, err := s.DB.Exec(`INSERT INTO gpu_samples VALUES(?,?,?,?,?,?,?,?)`, machine, ts.Format(time.RFC3339Nano), memUsed, memTotal, util, temp, watts, source)
 	return err
+}
+
+type GPUSample struct {
+	Machine string `json:"machine"`; TS time.Time `json:"ts"`
+	MemUsedMB int `json:"mem_used_mb"`; MemTotalMB int `json:"mem_total_mb"`; Util int `json:"util"`; TempC int `json:"temp_c"`
+	Watts float64 `json:"watts"`; Source string `json:"source"`
+}
+
+func (s *Store) GPUHistory(machine string, since time.Time, limit int) ([]GPUSample, error) {
+	if limit <= 0 || limit > 500 { limit = 120 }
+	rows, err := s.DB.Query(`SELECT machine, ts, mem_used_mb, mem_total_mb, util, temp_c, watts, source FROM gpu_samples WHERE machine=? AND ts>=? ORDER BY ts DESC LIMIT ?`, machine, since.Format(time.RFC3339Nano), limit)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var out []GPUSample
+	for rows.Next() { var g GPUSample; var ts string; if rows.Scan(&g.Machine, &ts, &g.MemUsedMB, &g.MemTotalMB, &g.Util, &g.TempC, &g.Watts, &g.Source) == nil { g.TS, _ = time.Parse(time.RFC3339Nano, ts); out = append(out, g) } }
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 { out[i], out[j] = out[j], out[i] }
+	return out, nil
+}
+
+// Prune deletes requests and gpu_samples older than before; returns rows deleted.
+func (s *Store) Prune(before time.Time) (int64, int64, error) {
+	cut := before.Format(time.RFC3339Nano)
+	r1, err := s.DB.Exec(`DELETE FROM requests WHERE created_at < ?`, cut); if err != nil { return 0, 0, err }
+	r2, err := s.DB.Exec(`DELETE FROM gpu_samples WHERE ts < ?`, cut); if err != nil { return 0, 0, err }
+	n1, _ := r1.RowsAffected(); n2, _ := r2.RowsAffected()
+	return n1, n2, nil
 }
 
 func (s *Store) SetState(k, v string) error {

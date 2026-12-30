@@ -3,12 +3,14 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"slices"
 	"sort"
@@ -47,6 +49,11 @@ type Server struct {
 	prevModel string // backend id to restore after gaming
 	machineLocks map[string]*sync.Mutex
 	agents map[string]*AgentInfo // machine -> last agent poll result
+	cfgPath string
+	rateMu sync.Mutex
+	rate   map[string]*rateBucket // key name -> fixed 1-minute window
+	prevVerified map[string]bool
+	prevAgentOK  map[string]bool
 	// test hooks (zero values = production defaults)
 	startTimeout time.Duration
 	stopTimeout  time.Duration
@@ -58,7 +65,7 @@ type Server struct {
 }
 
 func New(cfg *config.Config, st *store.Store) *Server {
-	s := &Server{cfg: cfg, store: st, states: map[string]*BackendState{}, sems: map[string]chan struct{}{}, affinity: map[string]string{}, reservations: map[string]string{}, machineLocks: map[string]*sync.Mutex{}, agents: map[string]*AgentInfo{}, startTimeout: 3 * time.Minute, stopTimeout: 30 * time.Second}
+	s := &Server{cfg: cfg, store: st, states: map[string]*BackendState{}, sems: map[string]chan struct{}{}, affinity: map[string]string{}, reservations: map[string]string{}, machineLocks: map[string]*sync.Mutex{}, agents: map[string]*AgentInfo{}, rate: map[string]*rateBucket{}, prevVerified: map[string]bool{}, prevAgentOK: map[string]bool{}, startTimeout: 3 * time.Minute, stopTimeout: 30 * time.Second}
 	for _, m := range cfg.Machines { s.agents[m.ID] = &AgentInfo{Machine: m.ID} }
 	for _, b := range cfg.Backends {
 		s.states[b.ID] = &BackendState{}
@@ -66,6 +73,65 @@ func New(cfg *config.Config, st *store.Store) *Server {
 		s.sems[b.ID] = make(chan struct{}, max)
 	}
 	return s
+}
+
+func (s *Server) SetConfigPath(p string) { s.cfgPath = p }
+
+// Reload re-reads the config file, preserving live backend state for backends
+// that still exist. Returns an error and leaves the old config in place on failure.
+func (s *Server) Reload() error {
+	if s.cfgPath == "" { return fmt.Errorf("no config path set") }
+	cfg, err := config.Load(s.cfgPath)
+	if err != nil { return err }
+	s.mu.Lock(); defer s.mu.Unlock()
+	s.cfg = cfg
+	for _, b := range cfg.Backends {
+		if _, ok := s.states[b.ID]; !ok { s.states[b.ID] = &BackendState{} }
+		if _, ok := s.sems[b.ID]; !ok { max := b.MaxActive; if max <= 0 { max = 4 }; s.sems[b.ID] = make(chan struct{}, max) }
+	}
+	for id := range s.agents { if cfg.Machine(id) == nil { delete(s.agents, id) } }
+	for _, m := range cfg.Machines { if _, ok := s.agents[m.ID]; !ok { s.agents[m.ID] = &AgentInfo{Machine: m.ID} } }
+	return nil
+}
+
+// IdleUnload stops backends idle longer than their idle_unload_seconds.
+// Only unloads when loaded, never starting/active/queued, not manually stopped,
+// and only after actual gateway use (LastUsed set) — big models take ~15s+ to
+// load, so this must be a long grace period, not a hair trigger.
+func (s *Server) IdleUnload() {
+	now := time.Now()
+	for _, b := range s.cfg.Backends {
+		if b.IdleUnloadS <= 0 { continue }
+		st := s.State(b.ID)
+		if !st.Loaded || st.Starting || st.Active > 0 || st.Queued > 0 || st.ManualStop || st.LastUsed.IsZero() { continue }
+		if now.Sub(st.LastUsed) < time.Duration(b.IdleUnloadS)*time.Second { continue }
+		if s.gaming && b.Machine == s.cfg.GamingMachine { continue }
+		if err := s.StopBackend(&b, false); err != nil { log.Printf("idle unload %s: %v", b.ID, err) }
+	}
+}
+
+type rateBucket struct{ window time.Time; count int }
+
+// allowRate reports whether key may make another request (fixed 1-minute window).
+func (s *Server) allowRate(key config.APIKey) bool {
+	if key.RatePerMin <= 0 { return true }
+	s.rateMu.Lock(); defer s.rateMu.Unlock()
+	now := time.Now()
+	b, ok := s.rate[key.Name]
+	if !ok || now.Sub(b.window) >= time.Minute { b = &rateBucket{window: now}; s.rate[key.Name] = b }
+	if b.count >= key.RatePerMin { return false }
+	b.count++
+	return true
+}
+
+func (s *Server) alert(event, detail string) {
+	if s.cfg.AlertWebhook == "" { return }
+	go func() {
+		body, _ := json.Marshal(map[string]any{"event": event, "detail": detail, "ts": time.Now().Format(time.RFC3339)})
+		req, _ := http.NewRequest(http.MethodPost, s.cfg.AlertWebhook, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		_, _ = (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	}()
 }
 
 func (s *Server) lockMachine(id string) func() {
@@ -120,7 +186,13 @@ func (s *Server) ProbeBackend(ctx context.Context, b *config.Backend) {
 		if d.ID == b.Model { ok = true }
 		for _, a := range d.Aliases { if a == b.Model { ok = true } }
 	}
-	s.mu.Lock(); if st, ok2 := s.states[b.ID]; ok2 { st.Healthy = mresp.StatusCode == 200; st.Loaded = ok; st.Verified = ok; st.LastCheck = time.Now() }; s.mu.Unlock()
+	s.mu.Lock()
+	if st, ok2 := s.states[b.ID]; ok2 {
+		st.Healthy = mresp.StatusCode == 200; st.Loaded = ok; st.Verified = ok; st.LastCheck = time.Now()
+		if s.prevVerified[b.ID] && !ok { s.mu.Unlock(); s.alert("backend_down", b.ID+" no longer verified"); return }
+		s.prevVerified[b.ID] = ok
+	}
+	s.mu.Unlock()
 }
 
 func (s *Server) ProbeAll() {
@@ -151,7 +223,11 @@ func (s *Server) ProbeAgents() {
 		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 		if err != nil || resp.StatusCode != 200 {
 			if resp != nil { resp.Body.Close() }
-			s.mu.Lock(); if a, ok := s.agents[m.ID]; ok { a.Online = false; a.pollOK = false }; s.mu.Unlock()
+			s.mu.Lock()
+			if a, ok := s.agents[m.ID]; ok { a.Online = false; a.pollOK = false }
+			wasOK := s.prevAgentOK[m.ID]; s.prevAgentOK[m.ID] = false
+			s.mu.Unlock()
+			if wasOK { s.alert("agent_offline", m.ID) }
 			continue
 		}
 		var gpu map[string]any
@@ -159,6 +235,7 @@ func (s *Server) ProbeAgents() {
 		resp.Body.Close()
 		s.mu.Lock()
 		if a, ok := s.agents[m.ID]; ok { a.Online = true; a.pollOK = true; a.LastSeen = time.Now(); a.GPU = gpu }
+		s.prevAgentOK[m.ID] = true
 		s.mu.Unlock()
 		if s.store != nil && gpu["source"] != "unavailable" {
 			_ = s.store.InsertGPUSample(m.ID, time.Now(), intNum(gpu["mem_used_mb"]), intNum(gpu["mem_total_mb"]), intNum(gpu["util"]), intNum(gpu["temp_c"]), floatNum(gpu["watts"]), strVal(gpu["source"]))
@@ -329,6 +406,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 	key, ok := s.auth(r)
 	app := key.Name
 	if !ok { http.Error(w, `{"error":{"message":"invalid api key"}}`, http.StatusUnauthorized); return }
+	if !s.allowRate(key) { http.Error(w, `{"error":{"message":"rate limit exceeded"}}`, http.StatusTooManyRequests); return }
 	if r.Method != http.MethodPost { http.Error(w, "method not allowed", 405); return }
 	body, err := io.ReadAll(io.LimitReader(r.Body, s.cfg.MaxBodyBytes+1))
 	if err != nil || int64(len(body)) > s.cfg.MaxBodyBytes { http.Error(w, "request too large", http.StatusRequestEntityTooLarge); return }
@@ -464,6 +542,11 @@ func (s *Server) record(app, model string, b *config.Backend, status int, stream
 }
 func boolInt(b bool) int { if b { return 1 }; return 0 }
 
+func randomHex(n int) string {
+	b := make([]byte, n); _, _ = rand.Read(b)
+	return fmt.Sprintf("%x", b)
+}
+
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	key, ok := s.auth(r)
 	if !ok { http.Error(w, "unauthorized", 401); return }
@@ -493,6 +576,7 @@ func (s *Server) InferenceHandler() http.Handler {
 	mux.HandleFunc("/v1/models", s.handleModels)
 	mux.HandleFunc("/v1/chat/completions", s.handleInference)
 	mux.HandleFunc("/v1/completions", s.handleInference)
+	mux.HandleFunc("/v1/embeddings", s.handleInference)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"status":"ok"}`)) })
 	return mux
 }
@@ -586,7 +670,21 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		json.NewEncoder(w).Encode(out)
 	case rest == "stats" && r.Method == http.MethodGet:
-		v, err := s.store.Stats(); if err != nil { http.Error(w, err.Error(), 500); return }
+		var since time.Time
+		if d := r.URL.Query().Get("since"); d != "" && d != "all" {
+			dur, err := time.ParseDuration(d); if err != nil { http.Error(w, "bad since", 400); return }
+			since = time.Now().Add(-dur)
+		}
+		v, err := s.store.Stats(since); if err != nil { http.Error(w, err.Error(), 500); return }
+		json.NewEncoder(w).Encode(v)
+	case rest == "gpu-history" && r.Method == http.MethodGet:
+		machine := r.URL.Query().Get("machine")
+		if machine == "" { http.Error(w, "machine required", 400); return }
+		since := time.Now().Add(-time.Hour)
+		if d := r.URL.Query().Get("since"); d != "" {
+			if dur, err := time.ParseDuration(d); err == nil { since = time.Now().Add(-dur) }
+		}
+		v, err := s.store.GPUHistory(machine, since, 120); if err != nil { http.Error(w, err.Error(), 500); return }
 		json.NewEncoder(w).Encode(v)
 	case rest == "recent" && r.Method == http.MethodGet:
 		v, err := s.store.Recent(50); if err != nil { http.Error(w, err.Error(), 500); return }
@@ -660,6 +758,24 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Name, Key string; Models []string }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
 		if req.Name == "" || req.Key == "" { http.Error(w, "name+key required", 400); return }
 		s.mu.Lock(); s.cfg.Keys = append(s.cfg.Keys, config.APIKey{Name: req.Name, Key: req.Key, Hash: config.HashKey(req.Key), Models: req.Models}); s.mu.Unlock()
+		w.Write([]byte(`{"ok":true}`))
+	case rest == "keys" && r.Method == http.MethodDelete:
+		name := r.URL.Query().Get("name")
+		s.mu.Lock(); kept := s.cfg.Keys[:0]
+		for _, k := range s.cfg.Keys { if k.Name != name { kept = append(kept, k) } }
+		found := len(kept) != len(s.cfg.Keys); s.cfg.Keys = kept; s.mu.Unlock()
+		if !found { http.Error(w, "unknown key", 404); return }
+		w.Write([]byte(`{"ok":true}`))
+	case rest == "keys/rotate" && r.Method == http.MethodPost:
+		var req struct{ Name string }; if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "bad json", 400); return }
+		newKey := "gw-" + randomHex(24)
+		s.mu.Lock(); found := false
+		for i := range s.cfg.Keys { if s.cfg.Keys[i].Name == req.Name { s.cfg.Keys[i].Key, s.cfg.Keys[i].Hash = newKey, config.HashKey(newKey); found = true } }
+		s.mu.Unlock()
+		if !found { http.Error(w, "unknown key", 404); return }
+		json.NewEncoder(w).Encode(map[string]string{"name": req.Name, "key": newKey})
+	case rest == "reload" && r.Method == http.MethodPost:
+		if err := s.Reload(); err != nil { http.Error(w, err.Error(), 400); return }
 		w.Write([]byte(`{"ok":true}`))
 	default:
 		http.NotFound(w, r)

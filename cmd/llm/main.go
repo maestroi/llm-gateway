@@ -56,7 +56,10 @@ func main() {
 		} else { _, err = call("POST", "/admin/stop", map[string]string{"backend": args[1]}); if err == nil { fmt.Println("stopped", args[1]) } }
 	case "restart":
 		if len(args) < 2 { err = fmt.Errorf("usage: llm restart <backend|machine>"); break }
-		_, err = call("POST", "/admin/restart", map[string]string{"backend": args[1], "machine": args[1]}); if err == nil { fmt.Println("restarted", args[1]) }
+		// Backend first; only fall back to machine-wide restart if the arg is not a backend.
+		_, err = call("POST", "/admin/restart", map[string]string{"backend": args[1]})
+		if err != nil && strings.Contains(err.Error(), "404") { _, err = call("POST", "/admin/restart", map[string]string{"machine": args[1]}) }
+		if err == nil { fmt.Println("restarted", args[1]) }
 	case "gaming":
 		_, err = call("POST", "/admin/gaming", map[string]string{}); if err == nil { fmt.Println("gaming mode: 4090 drained") }
 	case "work":

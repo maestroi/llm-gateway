@@ -47,6 +47,7 @@ type APIKey struct {
 	Hash   string `json:"-"`   // sha256 hex
 	Policy string `json:"policy,omitempty"`
 	Models []string `json:"models,omitempty"` // empty = all
+	RatePerMin int `json:"rate_per_min,omitempty"` // 0 = unlimited
 }
 
 // Allows: the key may ask for a model by this name. The names are those of /v1/models: a backend's own model name is
@@ -71,6 +72,8 @@ type Config struct {
 	PricePerKWh   float64 `json:"price_per_kwh"`
 	GamingMachine string  `json:"gaming_machine,omitempty"` // machine drained by gaming mode (default "4090")
 	DrainTimeoutS int     `json:"drain_timeout_seconds,omitempty"` // default 60
+	AlertWebhook  string  `json:"alert_webhook,omitempty"` // POST JSON on agent/backend loss; empty = off
+	RetentionDays int     `json:"retention_days,omitempty"` // prune requests/gpu_samples older than this (default 30)
 	Machines      []Machine      `json:"machines"`
 	Backends      []Backend      `json:"backends"`
 	Models        []LogicalModel `json:"models"`
@@ -114,6 +117,7 @@ func Load(path string) (*Config, error) {
 	if c.PricePerKWh == 0 { c.PricePerKWh = 0.30 }
 	if c.GamingMachine == "" { c.GamingMachine = "4090" }
 	if c.DrainTimeoutS == 0 { c.DrainTimeoutS = 60 }
+	if c.RetentionDays == 0 { c.RetentionDays = 30 }
 	// the values of config.example.json are public
 	secrets := []string{c.AdminToken}
 	for _, m := range c.Machines { secrets = append(secrets, m.AgentToken) }
