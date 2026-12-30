@@ -465,6 +465,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 	prefs := routingPrefs{}
 	if v := r.Header.Get("X-GPU"); v != "" { prefs.GPU = v }
 	if v := r.Header.Get("X-Session-Id"); v != "" { prefs.Session = v }
+	if prefs.Session == "" { prefs.Session = r.Header.Get("x-session-affinity") } // opencode's header name
 	if raw, ok := req["routing"]; ok {
 		_ = json.Unmarshal(raw, &prefs)
 		if r.Header.Get("X-GPU") != "" { prefs.GPU = r.Header.Get("X-GPU") }
@@ -647,6 +648,14 @@ func (s *Server) InferenceHandler() http.Handler {
 	mux.HandleFunc("/v1/chat/completions", s.handleInference)
 	mux.HandleFunc("/v1/completions", s.handleInference)
 	mux.HandleFunc("/v1/embeddings", s.handleInference)
+	// OpenLoop releases a finished session's slot here (muse-server extension).
+	// Unauthenticated by design: it only drops routing affinity, and OpenLoop
+	// sends no key. Unknown ids are a no-op.
+	mux.HandleFunc("/v1/sessions/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete { http.Error(w, "method not allowed", 405); return }
+		s.mu.Lock(); delete(s.affinity, strings.TrimPrefix(r.URL.Path, "/v1/sessions/")); s.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"status":"ok"}`)) })
 	return mux
 }

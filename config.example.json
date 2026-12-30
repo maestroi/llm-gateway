@@ -162,6 +162,17 @@
       "models": [
         "players"
       ]
+    },
+    {
+      "name": "openloop",
+      "key": "CHANGE-ME-openloop-key",
+      "policy": "default",
+      "models": [
+        "glimmer",
+        "qwen4",
+        "caveling",
+        "9b"
+      ]
     }
   ]
 }

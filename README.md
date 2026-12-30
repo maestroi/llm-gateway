@@ -49,6 +49,26 @@ Docker: `docker compose up --build` · Swarm: `docker-stack.yml` (config with th
 4. Install agents only when ready to use lifecycle control; inference works
    with `direct_url` alone.
 
+## OpenLoop via the gateway
+
+Point OpenLoop's opencode provider at `:8100` instead of the raw backends
+(`examples/opencode-openloop.json`, key name `openloop` in config). The gateway
+then gives OpenLoop: auto-load of unloaded models, queueing instead of
+connection-refused, session affinity (via `x-session-affinity`), and
+`DELETE /v1/sessions/{id}` release. Set in OpenLoop's env:
+
+```sh
+OPENLOOP_MODEL_URL=http://127.0.0.1:8100/v1
+OPENLOOP_LADDER=gateway/glimmer,gateway/qwen4
+LLM_GATEWAY_OPENLOOP_KEY=<the openloop key>
+```
+
+To keep the 4090 for OpenLoop alone while it runs (other keys get 503 there):
+
+```sh
+llm-gateway reserve 4090 openloop   # llm-gateway release 4090 when done
+```
+
 ## Switching the XTX model (e.g. to 9B)
 
 The XTX serves one model at a time on :8002. Switching is agent-driven:

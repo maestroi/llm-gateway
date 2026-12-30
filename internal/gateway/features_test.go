@@ -86,6 +86,22 @@ func TestKeyCreateDurable(t *testing.T) {
 	if !found { t.Fatalf("key not durable across restart: %+v", s2.cfg.Keys) }
 }
 
+func TestSessionAffinityHeaderAndRelease(t *testing.T) {
+	s := testServer(t, mockBackend(t).URL)
+	srv := httptest.NewServer(s.InferenceHandler()); defer srv.Close()
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"glimmer","messages":[]}`))
+	req.Header.Set("Authorization", "Bearer secret-key"); req.Header.Set("x-session-affinity", "sess-1")
+	resp, err := http.DefaultClient.Do(req); if err != nil { t.Fatal(err) }; resp.Body.Close()
+	if resp.StatusCode != 200 { t.Fatalf("chat: %d", resp.StatusCode) }
+	s.mu.Lock(); _, pinned := s.affinity["sess-1"]; s.mu.Unlock()
+	if !pinned { t.Fatal("x-session-affinity did not pin routing") }
+	req, _ = http.NewRequest(http.MethodDelete, srv.URL+"/v1/sessions/sess-1", nil)
+	resp, err = http.DefaultClient.Do(req); if err != nil { t.Fatal(err) }; resp.Body.Close()
+	if resp.StatusCode != 204 { t.Fatalf("release: %d", resp.StatusCode) }
+	s.mu.Lock(); _, pinned = s.affinity["sess-1"]; s.mu.Unlock()
+	if pinned { t.Fatal("release did not drop affinity") }
+}
+
 func TestStatsSinceAndGPUHistory(t *testing.T) {
 	st, err := store.Open(t.TempDir() + "/g.db"); if err != nil { t.Fatal(err) }
 	now := time.Now()
