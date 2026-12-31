@@ -114,6 +114,20 @@ func (s *Store) Recent(n int) ([]Request, error) {
 	return out, nil
 }
 
+// LastUsedByBackend returns the most recent created_at per backend, so
+// idle timers survive a gateway restart (LastUsed is otherwise in-memory).
+func (s *Store) LastUsedByBackend() (map[string]time.Time, error) {
+	rows, err := s.DB.Query(`SELECT backend, MAX(created_at) FROM requests GROUP BY backend`)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var b, ts string
+		if rows.Scan(&b, &ts) == nil { if t, err := time.Parse(time.RFC3339Nano, ts); err == nil { out[b] = t } }
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) InsertGPUSample(machine string, ts time.Time, memUsed, memTotal, util, temp int, watts float64, source string) error {
 	_, err := s.DB.Exec(`INSERT INTO gpu_samples VALUES(?,?,?,?,?,?,?,?)`, machine, ts.Format(time.RFC3339Nano), memUsed, memTotal, util, temp, watts, source)
 	return err

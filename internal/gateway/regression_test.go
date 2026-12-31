@@ -130,6 +130,26 @@ func TestSwitchDrainsAndStopsIncumbent(t *testing.T) {
 	if len(rec) != 2 || rec[0] != "stop glimmer-solo" || rec[1] != "start qwen4-solo" { t.Fatalf("want stop-then-start, got %v", rec) }
 }
 
+func TestStartAlreadyLoadedStopsIncumbent(t *testing.T) {
+	s, be4090, _, ag4090, _ := newRegEnv(t)
+	be4090.set(true, "glimmer15"); s.ProbeAll()
+	// Incumbent marked loaded (e.g. started manually, bypassing the gateway).
+	s.mu.Lock(); s.states["qwen4-4090"].Loaded = true; s.states["qwen4-4090"].Verified = true; s.mu.Unlock()
+	if err := s.StartBackend(t.Context(), s.cfg.Backend("glimmer-4090")); err != nil { t.Fatal(err) }
+	if rec := ag4090.recorded(); len(rec) != 1 || rec[0] != "stop qwen4-solo" { t.Fatalf("want stop of incumbent, got %v", rec) }
+}
+
+func TestPreemptStopsBusyIncumbent(t *testing.T) {
+	s, be4090, _, ag4090, _ := newRegEnv(t)
+	s.cfg.DrainTimeoutS = 1
+	be4090.set(true, "glimmer15"); s.ProbeAll()
+	s.mu.Lock(); s.states["glimmer-4090"].Active = 1; s.mu.Unlock()
+	if err := s.StartBackendPreempt(t.Context(), s.cfg.Backend("qwen4-4090")); err != nil { t.Fatal(err) }
+	if !s.State("qwen4-4090").Verified { t.Fatal("qwen4 not verified after preempt") }
+	rec := ag4090.recorded()
+	if len(rec) != 2 || rec[0] != "stop glimmer-solo" || rec[1] != "start qwen4-solo" { t.Fatalf("want stop-then-start despite busy incumbent, got %v", rec) }
+}
+
 func TestSwitchBlockedWhileActive(t *testing.T) {
 	s, be4090, _, ag4090, _ := newRegEnv(t)
 	s.cfg.DrainTimeoutS = 1

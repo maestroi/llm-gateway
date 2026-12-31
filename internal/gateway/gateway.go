@@ -87,6 +87,9 @@ func New(cfg *config.Config, st *store.Store) *Server {
 		s.sems[b.ID] = make(chan struct{}, max)
 	}
 	s.loadKeys() // DB is the source of truth; config keys seed it on first start
+	if used, err := st.LastUsedByBackend(); err == nil { // seed idle timers from history
+		for id, t := range used { if s.states[id] != nil { s.states[id].LastUsed = t } }
+	}
 	return s
 }
 
@@ -337,9 +340,10 @@ func (s *Server) agentCall(machine, action, target string) (int, []byte, error) 
 }
 
 // switchOutLocked stops other loaded backends on the same machine+port,
-// draining active requests first. Caller holds the machine lock (not s.mu).
-// Returns an error if the machine cannot be drained.
-func (s *Server) switchOutLocked(b *config.Backend) error {
+// draining active requests first. With force, the incumbent is stopped
+// immediately (in-flight requests on it are cut) — used when a preferred
+// backend takes over via autoload. Caller holds the machine lock (not s.mu).
+func (s *Server) switchOutLocked(b *config.Backend, force bool) error {
 	var others []*config.Backend
 	s.mu.Lock()
 	for id, st := range s.states {
@@ -348,9 +352,11 @@ func (s *Server) switchOutLocked(b *config.Backend) error {
 	}
 	s.mu.Unlock()
 	if len(others) == 0 { return nil }
-	if err := s.waitDrain(b.Machine, time.Duration(s.cfg.DrainTimeoutS)*time.Second); err != nil { return err }
+	if !force {
+		if err := s.waitDrain(b.Machine, time.Duration(s.cfg.DrainTimeoutS)*time.Second); err != nil { return err }
+	}
 	for _, o := range others {
-		if err := s.stopLocked(o, false); err != nil { return fmt.Errorf("switch: stopping %s: %w", o.ID, err) }
+		if err := s.stopLockedForce(o, false, force); err != nil { return fmt.Errorf("switch: stopping %s: %w", o.ID, err) }
 	}
 	return nil
 }
@@ -358,13 +364,30 @@ func (s *Server) switchOutLocked(b *config.Backend) error {
 func (s *Server) StartBackend(ctx context.Context, b *config.Backend) error {
 	unlock := s.lockMachine(b.Machine)
 	defer unlock()
-	return s.startLocked(ctx, b)
+	return s.startLocked(ctx, b, false)
 }
 
-func (s *Server) startLocked(ctx context.Context, b *config.Backend) error {
+// StartBackendPreempt starts b, force-stopping any incumbent on the same
+// machine+port even if it is busy. Reserved for the preferred backend in
+// autoload, so a busy idle-fallback (e.g. 9b) yields instead of blocking.
+func (s *Server) StartBackendPreempt(ctx context.Context, b *config.Backend) error {
+	unlock := s.lockMachine(b.Machine)
+	defer unlock()
+	return s.startLocked(ctx, b, true)
+}
+
+func (s *Server) startLocked(ctx context.Context, b *config.Backend, force bool) error {
 	s.mu.Lock()
 	if s.states[b.ID].Starting { s.mu.Unlock(); return fmt.Errorf("start already in progress for %s", b.ID) }
-	if s.states[b.ID].Loaded { s.mu.Unlock(); return nil }
+	alreadyLoaded := s.states[b.ID].Loaded
+	s.mu.Unlock()
+	// Precedence: even when already loaded, stop any incumbent on the same
+	// machine+port (e.g. started manually, bypassing the gateway). The
+	// early return used to skip switchOutLocked entirely.
+	if alreadyLoaded {
+		return s.switchOutLocked(b, force)
+	}
+	s.mu.Lock()
 	if s.gaming && b.Machine == s.cfg.GamingMachine { s.mu.Unlock(); return fmt.Errorf("gaming mode: %s is excluded", b.Machine) }
 	if holder, ok := s.reservations[b.Machine]; ok { s.mu.Unlock(); return fmt.Errorf("machine %s reserved by %s", b.Machine, holder) }
 	startedAt := time.Now()
@@ -372,8 +395,8 @@ func (s *Server) startLocked(ctx context.Context, b *config.Backend) error {
 	s.states[b.ID].StartingSince = startedAt
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.states[b.ID].Starting = false; s.states[b.ID].StartingSince = time.Time{}; s.mu.Unlock() }()
-	// Switching models on a shared port: drain, then stop the incumbent.
-	if err := s.switchOutLocked(b); err != nil { return err }
+	// Switching models on a shared port: drain (or force-stop), then stop the incumbent.
+	if err := s.switchOutLocked(b, force); err != nil { return err }
 	if m := s.cfg.Machine(b.Machine); m != nil && m.Maintenance { return fmt.Errorf("machine %s in maintenance", b.Machine) }
 	action, target := "start", b.Unit
 	if b.AgentAction != "" { action, target = "xtx", b.AgentAction }
@@ -400,8 +423,12 @@ func (s *Server) StopBackend(b *config.Backend, manual bool) error {
 }
 
 func (s *Server) stopLocked(b *config.Backend, manual bool) error {
+	return s.stopLockedForce(b, manual, false)
+}
+
+func (s *Server) stopLockedForce(b *config.Backend, manual, force bool) error {
 	s.mu.Lock()
-	if s.states[b.ID].Active > 0 { s.mu.Unlock(); return fmt.Errorf("backend %s has %d active requests", b.ID, s.states[b.ID].Active) }
+	if !force && s.states[b.ID].Active > 0 { s.mu.Unlock(); return fmt.Errorf("backend %s has %d active requests", b.ID, s.states[b.ID].Active) }
 	s.mu.Unlock()
 	// XTX backends: xtx-model has no stop; use the agent's xtx-stop action.
 	if b.AgentAction == "" && b.Unit == "" { return fmt.Errorf("backend %s has neither unit nor agent_action", b.ID) }
@@ -553,15 +580,29 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request) {
 		b, decision, err = s.pickBackend(logical, prefs.GPU, prefs.Session, prefs.Context, exclude, app)
 		if err != nil {
 			if lm := s.cfg.Logical(logical); lm != nil {
-				for _, id := range lm.Backends {
+				for i, id := range lm.Backends {
 					if exclude[id] { continue }
 					if bb := s.cfg.Backend(id); bb != nil && bb.AutoLoad && (prefs.GPU == "" || bb.Machine == prefs.GPU) {
-						if e := s.StartBackend(r.Context(), bb); e == nil { autoLoaded = true; break }
+						// Preferred (first-listed) backend preempts a busy
+						// incumbent on its machine; fallbacks drain normally.
+						start := s.StartBackend
+						if i == 0 { start = s.StartBackendPreempt }
+						if e := start(r.Context(), bb); e == nil { autoLoaded = true; break }
 					}
 				}
 				b, decision, err = s.pickBackend(logical, prefs.GPU, prefs.Session, prefs.Context, exclude, app)
 			}
 			if err != nil { http.Error(w, fmt.Sprintf(`{"error":{"message":%q}}`, err.Error()), 503); return }
+		}
+		if autoLoaded {
+			// Priority takeover: a real model autoloading yields the GPU to
+			// the idle-fallback (e.g. 9b on XTX) even if it is busy.
+			for _, m := range s.cfg.Machines {
+				fb := s.cfg.Backend(m.IdleFallback)
+				if fb == nil || fb.ID == b.ID || !s.State(fb.ID).Loaded { continue }
+				unlock := s.lockMachine(fb.Machine); err := s.stopLockedForce(fb, false, true); unlock()
+				if err != nil { log.Printf("preempt idle fallback %s: %v", fb.ID, err) }
+			}
 		}
 		// Enforce configured queue depth.
 		qd := b.QueueDepth; if qd <= 0 { qd = 4 }
@@ -733,6 +774,7 @@ func (s *Server) ManagementHandler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" { http.NotFound(w, r); return }
 		data, _ := dashboardFS.ReadFile("dashboard.html")
+		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(data)
 	})
@@ -797,7 +839,7 @@ func (s *Server) WorkMode(ctx context.Context) error {
 	b := s.cfg.Backend(prev)
 	if b == nil { return fmt.Errorf("unknown previous backend %q", prev) }
 	if s.State(prev).ManualStop { return nil } // respect manual stops
-	return s.startLocked(ctx, b)
+	return s.startLocked(ctx, b, false)
 }
 
 func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
