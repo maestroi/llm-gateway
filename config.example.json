@@ -144,6 +144,13 @@
       "context": 393216
     },
     {
+      "name": "glimmer-4090",
+      "backends": [
+        "glimmer-4090"
+      ],
+      "context": 262144
+    },
+    {
       "name": "qwen3.5-9b",
       "backends": [
         "qwen3.5-9b-xtx"
