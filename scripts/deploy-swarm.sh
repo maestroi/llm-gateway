@@ -4,6 +4,10 @@
 # Requires: gh (CI image already published for SHA), ssh to the manager.
 set -eu
 SHA="${1:-$(git rev-parse HEAD)}"
+# CI tags GHCR with the full SHA only; a short SHA has no image and the
+# deploy would be rejected/rolled back while the health check still passes
+# against the old task. Resolve any short SHA to the full one.
+if [ "${#SHA}" -lt 40 ]; then SHA=$(git rev-parse "$SHA"); fi
 MANAGER="${MANAGER:-root@192.168.50.151}"
 NODE="${NODE:-vm-swarm-worker-02}"
 HEALTH_URL="${HEALTH_URL:-https://llm.labstack.cc/health}"
