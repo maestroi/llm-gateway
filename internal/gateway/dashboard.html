@@ -136,7 +136,7 @@ async function refresh(){
     let fb='';
     if(mach?.idle_fallback){
      const fbSt=(s.backends||{})[mach.idle_fallback];
-     const mB=Object.entries(s.backends||{}).filter(([,v])=>v.Machine===id);
+     const mB=Object.entries(s.backends||{}).filter(([,v])=>v.machine===id);
      const lastUsed=Math.max(0,...mB.map(([,v])=>v.LastUsed?new Date(v.LastUsed).getTime():0));
      const busy=mB.some(([,v])=>v.Active||v.Queued||v.Starting);
      const loadedOther=mB.some(([bid,v])=>bid!==mach.idle_fallback&&v.Loaded);
@@ -172,7 +172,7 @@ async function refresh(){
    // always visible and ticks from the stored deadline.
    $('fallbackbar').innerHTML=(s.machines||[]).filter(m=>m.idle_fallback).map(m=>{
      const fbSt=(s.backends||{})[m.idle_fallback];
-     const mB=Object.entries(s.backends||{}).filter(([,v])=>v.Machine===m.id);
+     const mB=Object.entries(s.backends||{}).filter(([,v])=>v.machine===m.id);
      const lastUsed=Math.max(0,...mB.map(([,v])=>v.LastUsed?new Date(v.LastUsed).getTime():0));
      const busy=mB.some(([,v])=>v.Active||v.Queued||v.Starting);
      const loadedOther=mB.some(([bid,v])=>bid!==m.idle_fallback&&v.Loaded);
